@@ -124,10 +124,10 @@ language runtime sources with oxfmt.
 ## Language documentation
 
 The standalone package documents the score language and its public API.
-[Xenpaper language documentation](https://github.com/frostburn/xenpaper-lang#readme)
+[Xenpaper language documentation](https://github.com/frostburn/xenpaper-lang/tree/v0.3.0#readme)
 
-With `xenpaper-lang` 0.2.0, separate a variable declaration from a directive on
-the same line with `$`, as in `let division <- 4/1 $ @subdivision(division)`.
+Separate a variable declaration from a directive on the same line with `$`, as
+in `let division <- 4/1 $ @subdivision(division)`.
 Write continuations inside branches of uneven parallels, as in `(C=, D E=)`.
 
 See [`sw-patch/README.md`](sw-patch/README.md) for patch syntax and runtime behavior.
