@@ -3,6 +3,9 @@ import {
   evaluateInitialization,
   expandToBeatEvents,
   parse,
+  tryParse,
+  type BeatEventExpansionOptions,
+  type BeatTimedScore,
   type DirectiveExtension,
   type Diagnostic,
   type Expression,
@@ -19,6 +22,7 @@ import {
   type Beat,
   type DawProject,
   type InstrumentLane,
+  type SourceClip,
   type TimeSignatureChange,
 } from './project'
 import { globalTimeSignatureChanges } from './timeline'
@@ -76,6 +80,8 @@ export interface SourceRange {
   readonly end: number
 }
 
+export const CLIP_SOURCE = 'xenpaper:clip-source'
+
 export interface SourceLineCaret {
   /** Zero-based source line containing the authored note. */
   readonly line: number
@@ -105,14 +111,17 @@ export const sourceLineCarets = (
   return [...beats].map(([sourceLine, beat]) => ({ line: sourceLine, beat }))
 }
 
-const eventSourceRanges = (
-  event: BeatTimedNoteEvent,
-  sourceIdentity: string,
-): readonly SourceRange[] =>
-  event.origins
-    .filter(({ role, location }) => role !== 'generated' && location.source === sourceIdentity)
-    .map(({ location }) => ({ start: location.start.offset, end: location.end.offset }))
-    .filter(({ start, end }) => start < end)
+const eventSourceRanges = (event: BeatTimedNoteEvent): readonly SourceRange[] => {
+  const ranges = new Map<string, SourceRange>()
+  for (const { role, location } of event.origins) {
+    if (role === 'generated' || location.source !== CLIP_SOURCE) continue
+    const { start, end } = location
+    if (start.offset >= end.offset) continue
+    const key = `${start.offset}:${end.offset}`
+    if (!ranges.has(key)) ranges.set(key, { start: start.offset, end: end.offset })
+  }
+  return [...ranges.values()]
+}
 
 const resolvePatchSource = (source: string): string =>
   source === 'drumkit' ? DRUMKIT_PATCH_SOURCE : source
@@ -371,6 +380,28 @@ export const compileEffectSettings = (
 
 export type SourceInitialization = ScoreInitialization
 
+export class ScoreSourceError extends Error {
+  constructor(readonly diagnostics: readonly Diagnostic[]) {
+    super(diagnostics.map(({ message }) => message).join('\n') || 'Cannot compile score.')
+  }
+}
+
+export const inspectSourceInitialization = (
+  source: string,
+  options: BeatEventExpansionOptions & { readonly allowDuration?: boolean },
+  grammarSource?: string,
+) => {
+  const parsed = tryParse(source, { grammarSource })
+  if (!('program' in parsed)) return { ...parsed, program: undefined, initialization: undefined }
+  return {
+    program: parsed.program,
+    ...evaluateInitialization(parsed.program, {
+      directiveExtensions: ENVELOPE_EXTENSIONS,
+      ...options,
+    }),
+  }
+}
+
 /** Supply the DAW's envelope extension to the language-level initialization compiler. */
 export const compileSourceInitialization = (
   source: string,
@@ -378,16 +409,17 @@ export const compileSourceInitialization = (
   allowDuration = false,
   timeSignature?: { readonly numerator: number; readonly denominator: number },
   allowTempoDirective = allowDuration,
+  expansionLimit?: number,
 ): SourceInitialization => {
-  const result = evaluateInitialization(parse(source), {
+  const result = inspectSourceInitialization(source, {
     initialization: parent,
-    directiveExtensions: ENVELOPE_EXTENSIONS,
     allowDuration,
     allowTempoDirective,
     timeSignature,
+    expansionLimit,
   })
   const errors = result.diagnostics.filter(({ severity }) => severity === 'error')
-  if (errors.length) throw new Error(errors.map(({ message }) => message).join('\n'))
+  if (errors.length) throw new ScoreSourceError(errors)
   return result.initialization ?? parent
 }
 
@@ -397,38 +429,44 @@ export const compileLaneSourceInitialization = (
   parent: SourceInitialization = {},
   timeSignature?: { readonly numerator: number; readonly denominator: number },
   allowTempoDirective = false,
+  expansionLimit?: number,
 ): SourceInitialization =>
-  compileSourceInitialization(source, parent, true, timeSignature, allowTempoDirective)
+  compileSourceInitialization(
+    source,
+    parent,
+    true,
+    timeSignature,
+    allowTempoDirective,
+    expansionLimit,
+  )
 
-/** Convert the exact language score at the sound/preview boundary. */
-const realizeClipNotes = (
+/** Parse and expand once so editors can share notes, duration, and located diagnostics. */
+export const compileClipSource = (
   source: string,
+  samples: readonly string[] = [],
+  options: BeatEventExpansionOptions = {},
+) => {
+  const parsed = tryParse(source, { drumSamples: samples, grammarSource: CLIP_SOURCE })
+  if (!('program' in parsed)) return { ...parsed, program: undefined, score: undefined }
+  const result = expandToBeatEvents(parsed.program, {
+    directiveExtensions: ENVELOPE_EXTENSIONS,
+    ...options,
+  })
+  return {
+    program: parsed.program,
+    score: 'score' in result ? result.score : undefined,
+    diagnostics: result.diagnostics,
+  }
+}
+
+/** Project an evaluated score into notes for a clip preview or playback plan. */
+export const realizeScoreNotes = (
+  score: BeatTimedScore,
   duration: FractionValue = Number.POSITIVE_INFINITY,
-  initialization: SourceInitialization = {},
-  clipOffset: Beat = beat(0),
-  timeSignature?: { readonly numerator: number; readonly denominator: number },
-  timeSignatureChanges?: readonly TimeSignatureChange[],
   samples: readonly string[] = [],
   placement = beat(0),
-  allowTempoDirective = false,
 ): ScheduledLaneNote[] => {
-  const sourceIdentity = 'xenpaper:clip-source'
-  const program = parse(source, { drumSamples: samples, grammarSource: sourceIdentity })
-  const result = expandToBeatEvents(program, {
-    directiveExtensions: ENVELOPE_EXTENSIONS,
-    initialization,
-    beatOffset: clipOffset,
-    timeSignature,
-    timeSignatureChanges,
-    allowTempoDirective,
-  })
-  const errors = result.diagnostics.filter(({ severity }) => severity === 'error')
-  if (errors.length) throw new Error(errors.map(({ message }) => message).join('\n'))
-  if (!('score' in result)) return []
-
-  const events = result.score.events.filter(
-    (event): event is BeatTimedNoteEvent => event.kind === 'note',
-  )
+  const events = score.events.filter((event): event is BeatTimedNoteEvent => event.kind === 'note')
   const limit = duration === Infinity ? undefined : new Fraction(duration)
   return events
     .filter((event) => !limit || event.start.compare(limit) < 0)
@@ -442,7 +480,7 @@ const realizeClipNotes = (
       sample: samples.length ? event.label : undefined,
       velocity: event.dynamic.valueOf(),
       envelope: (event.directiveState.patch as EnvelopeSettings | undefined) ?? DEFAULT_ENVELOPE,
-      sourceRanges: eventSourceRanges(event, sourceIdentity),
+      sourceRanges: eventSourceRanges(event),
       glissando:
         !samples.length && event.automation
           ? (
@@ -461,6 +499,28 @@ const realizeClipNotes = (
             }))
           : undefined,
     }))
+}
+
+const realizeClipNotes = (
+  source: string,
+  duration: FractionValue | undefined,
+  initialization: SourceInitialization,
+  clipOffset: Beat,
+  timeSignature?: BeatEventExpansionOptions['timeSignature'],
+  timeSignatureChanges?: readonly TimeSignatureChange[],
+  samples: readonly string[] = [],
+  placement = beat(0),
+  allowTempoDirective = false,
+): ScheduledLaneNote[] => {
+  const { score, diagnostics } = compileClipSource(source, samples, {
+    initialization,
+    beatOffset: clipOffset,
+    timeSignature,
+    timeSignatureChanges,
+    allowTempoDirective,
+  })
+  if (!score) throw new ScoreSourceError(diagnostics.filter(({ severity }) => severity === 'error'))
+  return realizeScoreNotes(score, duration ?? score.duration, samples, placement)
 }
 
 /** Compile one pitched clip at positions relative to its start. */
@@ -490,17 +550,14 @@ export const clipSourceDiagnostics = (
   timeSignature?: { readonly numerator: number; readonly denominator: number },
   timeSignatureChanges?: readonly TimeSignatureChange[],
   allowTempoDirective = false,
-): readonly Diagnostic[] => {
-  const program = parse(source, { drumSamples: samples })
-  return expandToBeatEvents(program, {
-    directiveExtensions: ENVELOPE_EXTENSIONS,
+): readonly Diagnostic[] =>
+  compileClipSource(source, samples, {
     initialization,
     beatOffset: clipOffset,
     timeSignature,
     timeSignatureChanges,
     allowTempoDirective,
   }).diagnostics
-}
 
 /** Compile a named-voice clip through the same grid evaluation as pitched music. */
 export const parseDrumClipNotes = (
@@ -532,29 +589,29 @@ export const sourceClipLength = (
   clipOffset: Beat = beat(0),
   timeSignatureChanges?: readonly TimeSignatureChange[],
 ): Beat => {
-  const program = parse(source, { drumSamples: samples })
-  const result = expandToBeatEvents(program, {
-    directiveExtensions: ENVELOPE_EXTENSIONS,
+  const { score } = compileClipSource(source, samples, {
     initialization,
     timeSignature,
     beatOffset: clipOffset,
     timeSignatureChanges,
   })
-  if (!('score' in result) || result.diagnostics.some(({ severity }) => severity === 'error'))
-    return defaultBar
-  const duration = result.score.duration
-  if (!duration.n) return defaultBar
-  return duration
+  return score?.duration.n ? score.duration : defaultBar
 }
 
-/** Compile a lane once and place its C-relative Xenpaper notes on the project timeline. */
-export const parseLaneNotes = (
+export interface LaneScore {
+  initialization: SourceInitialization
+  notes: readonly { clip: Pick<SourceClip, 'id' | 'source'>; note: ScheduledLaneNote }[]
+}
+
+/** Compile a lane once and retain the authored source of each placed note. */
+export const compileLaneScore = (
   lane: InstrumentLane,
   globalInitialization: SourceInitialization = {},
   timeSignature?: { readonly numerator: number; readonly denominator: number },
   timeSignatureChanges?: readonly TimeSignatureChange[],
   allowTempoDirective = false,
-): ScheduledLaneNote[] => {
+  deriveClipLengths = false,
+): LaneScore => {
   const samples = drumSamplesForLane(lane)
   const laneInitialization = compileLaneSourceInitialization(
     lane.source,
@@ -565,7 +622,7 @@ export const parseLaneNotes = (
   const notes = lane.clips.flatMap((clip) =>
     realizeClipNotes(
       clip.source,
-      clip.length,
+      deriveClipLengths ? undefined : clip.length,
       laneInitialization,
       clip.start,
       timeSignature,
@@ -573,10 +630,17 @@ export const parseLaneNotes = (
       samples,
       clip.start,
       allowTempoDirective,
-    ),
+    ).map((note) => ({ clip, note })),
   )
-  return notes.sort((left, right) => left.beat - right.beat)
+  return {
+    initialization: laneInitialization,
+    notes: notes.sort((left, right) => left.note.beat - right.note.beat),
+  }
 }
+
+export const parseLaneNotes = (
+  ...options: Parameters<typeof compileLaneScore>
+): ScheduledLaneNote[] => compileLaneScore(...options).notes.map(({ note }) => note)
 
 /** Compile every lane without applying any synthesizer- or tuning-reference conversion. */
 export const parseProjectScoreNotes = (project: DawProject): ScheduledLaneNote[] => {

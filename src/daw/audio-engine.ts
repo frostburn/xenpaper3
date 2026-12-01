@@ -4,6 +4,8 @@ import { createPlaybackPlan, type PlaybackPlan, type PlaybackPlanOptions } from 
 import { parseProjectScoreNotes, type PitchGlideSegment, type ScheduledLaneNote } from './score'
 import { xenpaperPitchToPatchDetune } from './web-audio-automation'
 import { WebAudioPlaybackSession } from './web-audio-playback'
+import { ScoreWorkerClient } from '../live-score-client'
+import { readPlaybackSnapshot } from '../live-score'
 import { registerMathWorklets } from '../../sw-patch'
 import {
   githubRawUrl,
@@ -135,18 +137,46 @@ export const WAV_MIME_TYPE = 'audio/wav'
 export const DEFAULT_RENDER_SAMPLE_RATE = 48_000
 export const RENDER_CHANNEL_COUNT = 2
 
+const compilePlayback = (
+  compiler: ScoreWorkerClient,
+  project: DawProject,
+  fromBeat: number,
+  options: PlaybackPlanOptions,
+) =>
+  new Promise<PlaybackPlan | undefined>((resolve, reject) => {
+    compiler.run(
+      { kind: 'playback', project: JSON.stringify(project), fromBeat, options },
+      (reply) => {
+        if (reply.kind === 'playback') resolve(readPlaybackSnapshot(reply.result))
+        else if (reply.kind === 'error') reject(new Error(reply.message))
+        else resolve(undefined)
+      },
+    )
+  })
+
 /** Render a complete project, plus an optional effect/release tail, into a WAV file. */
 export const renderProjectToWavBlob = async (
   project: DawProject,
   tailSeconds: number,
   sampleRate = DEFAULT_RENDER_SAMPLE_RATE,
+  options: PlaybackPlanOptions = {},
 ): Promise<Blob> => {
   if (!Number.isFinite(tailSeconds) || tailSeconds < 0)
     throw new RangeError('Render tail must be a finite, non-negative number of seconds')
   if (!Number.isFinite(sampleRate) || sampleRate <= 0)
     throw new RangeError('Render sample rate must be finite and positive')
 
-  const plan = createPlaybackPlan(project)
+  let plan: PlaybackPlan | undefined
+  if (typeof Worker === 'undefined') plan = createPlaybackPlan(project, 0, options)
+  else {
+    const compiler = new ScoreWorkerClient()
+    try {
+      plan = await compilePlayback(compiler, project, 0, options)
+    } finally {
+      compiler.dispose()
+    }
+  }
+  if (!plan) throw new Error('Cannot prepare score for rendering.')
   const duration = plan.endTime + tailSeconds
   const frameCount = Math.max(1, Math.ceil(duration * sampleRate))
   const renderDuration = frameCount / sampleRate
@@ -181,6 +211,7 @@ export class DawAudioEngine extends EventTarget {
   private readonly ownsContext: boolean
   private session: WebAudioPlaybackSession | undefined
   private activePlan: PlaybackPlan | undefined
+  private readonly compiler = new ScoreWorkerClient()
   private disposed = false
   private playRequestId = 0
 
@@ -195,13 +226,24 @@ export class DawAudioEngine extends EventTarget {
     }
   }
 
-  async play(project: DawProject, fromBeat = 0, options: PlaybackPlanOptions = {}): Promise<void> {
+  async play(
+    project: DawProject,
+    fromBeat = 0,
+    options: PlaybackPlanOptions = {},
+    prepared?: PlaybackPlan,
+  ): Promise<void> {
     if (this.disposed) throw new Error('Cannot play a disposed audio engine.')
 
     const requestId = ++this.playRequestId
     // Invalidate pending preparation before compiling, while delaying stop() so invalid
     // edits still do not tear down a currently audible session.
-    const plan = createPlaybackPlan(project, fromBeat, options)
+    this.compiler.cancel()
+    const plan =
+      prepared ??
+      (typeof Worker === 'undefined'
+        ? createPlaybackPlan(project, fromBeat, options)
+        : await compilePlayback(this.compiler, project, fromBeat, options))
+    if (!plan || requestId !== this.playRequestId) return
     const { sampledDrumkits, sampledInstruments } = await prepareSamples(this.context, plan)
     let samplesTransferred = false
     try {
@@ -249,8 +291,17 @@ export class DawAudioEngine extends EventTarget {
     return this.activePlan.tempoMap.secondsToBeat(this.session.positionTime)
   }
 
-  stop(): void {
+  get playbackPlan(): PlaybackPlan | undefined {
+    return this.activePlan
+  }
+
+  cancelPendingPlay(): void {
     this.playRequestId += 1
+    this.compiler.cancel()
+  }
+
+  stop(): void {
+    this.cancelPendingPlay()
     const session = this.session
     this.session = undefined
     this.activePlan = undefined
@@ -260,6 +311,7 @@ export class DawAudioEngine extends EventTarget {
   dispose(): void {
     if (this.disposed) return
     this.stop()
+    this.compiler.dispose()
     this.disposed = true
     this.analyser?.disconnect()
     if (this.ownsContext) void this.context.close()

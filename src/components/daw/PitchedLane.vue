@@ -5,8 +5,10 @@ import {
   compileLaneSourceInitialization,
   compileSourceInitialization,
   parseClipNotes,
+  type SourceInitialization,
 } from '../../daw/score'
 import type { SourceRange } from '../../daw/score'
+import type { LanePreview } from '../../live-score'
 import { easeGlissando } from '../../daw/easing'
 import {
   beatToNumber,
@@ -23,6 +25,7 @@ const props = defineProps<{
   globalSource?: string
   timeSignature?: { readonly numerator: number; readonly denominator: number }
   timeSignatureChanges?: readonly TimeSignatureChange[]
+  scorePreview?: LanePreview
   selectedClipId?: string
   pixelsPerBeat: number
   scrollLeft: number
@@ -78,23 +81,27 @@ const notePitches = (note: PreviewNote) => {
 }
 
 const pianoRoll = computed(() => {
-  let initialization
+  const compiled = props.scorePreview
+  let initialization: SourceInitialization | undefined
   try {
-    const globalInitialization = compileSourceInitialization(
-      props.globalSource ?? '',
-      {},
-      true,
-      props.timeSignature,
-    )
-    initialization = compileLaneSourceInitialization(
-      props.lane.source,
-      globalInitialization,
-      props.timeSignature,
-    )
+    if (!compiled) {
+      const globalInitialization = compileSourceInitialization(
+        props.globalSource ?? '',
+        {},
+        true,
+        props.timeSignature,
+      )
+      initialization = compileLaneSourceInitialization(
+        props.lane.source,
+        globalInitialization,
+        props.timeSignature,
+      )
+    }
   } catch {
     initialization = undefined
   }
   const parsedClips = props.lane.clips.map((clip) => {
+    if (compiled) return { clip, notes: compiled.clips[clip.id]?.notes ?? [] }
     try {
       if (!initialization) throw new Error('Invalid initialization source')
       return {
@@ -240,6 +247,7 @@ const clipPreview = (clipId: string) => pianoRoll.value.notesByClip[clipId]!
     :display-mode="displayMode"
     :collapsed="collapsed"
     :playing-ranges-by-clip="playingRangesByClip"
+    :score-preview="scorePreview"
     :settings-open="settingsOpen"
     :settings-target="settingsTarget"
     :can-move-up="canMoveUp"

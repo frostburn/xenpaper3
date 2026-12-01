@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { Diagnostic } from 'xenpaper-lang'
 import type { SourceLineCaret } from '../../daw/score'
 import XenpaperSourceHighlight from './XenpaperSourceHighlight.vue'
+import type { XenpaperHighlightToken } from '../../xenpaperSyntaxHighlight'
 
 const props = withDefaults(
   defineProps<{
@@ -12,6 +13,7 @@ const props = withDefaults(
     rows?: number
     drumSamples?: readonly string[]
     diagnostics?: readonly Diagnostic[]
+    syntaxTokens?: readonly XenpaperHighlightToken[]
     playingRanges?: readonly { readonly start: number; readonly end: number }[]
     lineCarets?: readonly SourceLineCaret[]
   }>(),
@@ -24,6 +26,21 @@ const emit = defineEmits<{
 const textarea = ref<HTMLTextAreaElement>()
 const scroll = ref({ left: 0, top: 0 })
 const draft = ref(props.source)
+const isCommitted = computed(() => draft.value === props.source)
+const errors = computed(() =>
+  isCommitted.value
+    ? (props.diagnostics?.filter(({ severity }) => severity === 'error') ?? [])
+    : [],
+)
+const errorMessage = ({ code, message, locations }: Diagnostic) => {
+  let detail = message
+  if (code === 'XP_SYNTAX' && message.length > 160) {
+    const found = / but (.+) found\.$/.exec(message)?.[1]
+    detail = found ? `Unexpected ${found}.` : 'Invalid syntax.'
+  }
+  const start = locations[0]?.start
+  return start ? `Line ${start.line}, column ${start.column} · ${detail}` : detail
+}
 let updateTimer: ReturnType<typeof setTimeout> | undefined
 let pendingSourceKey: string | undefined
 
@@ -71,49 +88,68 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="xenpaper-source-editor">
-    <div v-if="lineCarets?.length" class="line-carets" aria-label="Play from source line">
-      <button
-        v-for="lineCaret in lineCarets"
-        :key="lineCaret.line"
-        type="button"
-        class="line-caret"
-        :style="{
-          top: `calc(0.35rem + ${lineCaret.line * 1.2}em - ${scroll.top}px)`,
-        }"
-        :aria-label="`Play from line ${lineCaret.line + 1}`"
-        :title="`Play from line ${lineCaret.line + 1}`"
-        @click="emit('play-from', lineCaret.beat)"
+    <div class="editor-input">
+      <div
+        v-if="isCommitted && lineCarets?.length"
+        class="line-carets"
+        aria-label="Play from source line"
       >
-        <span aria-hidden="true">▶</span>
-      </button>
-    </div>
-    <pre
-      aria-hidden="true"
-    ><XenpaperSourceHighlight :source="draft" :stable-source="updateTimer ? source : undefined" :drum-samples="drumSamples" :diagnostics="diagnostics" :playing-ranges="playingRanges" :style="{
+        <button
+          v-for="lineCaret in lineCarets"
+          :key="lineCaret.line"
+          type="button"
+          class="line-caret"
+          :style="{
+            top: `calc(0.35rem + ${lineCaret.line * 1.2}em - ${scroll.top}px)`,
+          }"
+          :aria-label="`Play from line ${lineCaret.line + 1}`"
+          :title="`Play from line ${lineCaret.line + 1}`"
+          @click="emit('play-from', lineCaret.beat)"
+        >
+          <span aria-hidden="true">▶</span>
+        </button>
+      </div>
+      <pre
+        aria-hidden="true"
+      ><XenpaperSourceHighlight :source="draft" :stable-source="isCommitted ? undefined : source" :syntax-tokens="syntaxTokens" :drum-samples="drumSamples" :diagnostics="isCommitted ? diagnostics : undefined" :playing-ranges="isCommitted ? playingRanges : undefined" :style="{
       transform: `translate(${-scroll.left}px, ${-scroll.top}px)`,
     }" /></pre>
-    <textarea
-      ref="textarea"
-      :aria-label="editorLabel"
-      :rows="rows"
-      :value="draft"
-      wrap="off"
-      autocomplete="off"
-      autocapitalize="off"
-      spellcheck="false"
-      @input="updateDraft"
-      @keydown="commitBeforeCommand"
-      @blur="commitDraft"
-      @scroll="syncScroll"
-    />
+      <textarea
+        ref="textarea"
+        :aria-label="editorLabel"
+        :aria-invalid="errors.length > 0 ? true : undefined"
+        :rows="rows"
+        :value="draft"
+        wrap="off"
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck="false"
+        @input="updateDraft"
+        @keydown="commitBeforeCommand"
+        @blur="commitDraft"
+        @scroll="syncScroll"
+      />
+    </div>
+    <ul v-if="errors.length" class="source-errors" role="alert">
+      <li v-for="(error, index) in errors" :key="index" :title="error.message">
+        {{ errorMessage(error) }}
+      </li>
+    </ul>
   </div>
 </template>
 
 <style scoped>
 .xenpaper-source-editor {
-  position: relative;
   min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.editor-input {
+  position: relative;
+}
+.source-errors {
+  padding-left: 1.1rem;
+  color: var(--xenpaper-light-red);
+  overflow-wrap: anywhere;
 }
 .xenpaper-source-editor pre,
 .xenpaper-source-editor textarea {

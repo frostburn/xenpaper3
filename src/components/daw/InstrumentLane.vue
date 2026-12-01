@@ -12,6 +12,7 @@ import {
 } from '../../daw/project'
 import XenpaperSourceEditor from './XenpaperSourceEditor.vue'
 import ClipSourcePreview from './ClipSourcePreview.vue'
+import type { LanePreview } from '../../live-score'
 
 const props = withDefaults(
   defineProps<{
@@ -26,6 +27,7 @@ const props = withDefaults(
     timelineLabel: string
     editorLabel: string
     drumSamples?: string[]
+    scorePreview?: LanePreview
     playingRangesByClip?: Readonly<Record<string, readonly SourceRange[]>>
     settingsOpen?: boolean
     settingsTarget?: HTMLElement
@@ -254,6 +256,8 @@ const onKeyDown = (event: KeyboardEvent) => {
               :editor-label="editorLabel"
               :source="lane.source"
               :drum-samples="drumSamples"
+              :syntax-tokens="scorePreview?.source.tokens"
+              :diagnostics="scorePreview?.source.diagnostics"
               :rows="10"
               @update:source="emit('update-source', $event)"
             />
@@ -309,6 +313,7 @@ const onKeyDown = (event: KeyboardEvent) => {
           :visible-start="clipVisibleStart(clip)"
           :visible-width="viewportWidth"
           :drum-samples="drumSamples"
+          :syntax-tokens="scorePreview ? scorePreview.clips[clip.id]?.tokens ?? [] : undefined"
           :playing-ranges="playingRangesByClip?.[clip.id]"
         /></pre>
         <div v-else class="clip-preview"><slot name="preview" :clip="clip" /></div>

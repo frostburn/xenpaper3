@@ -1,10 +1,6 @@
 import { evaluateTimeline, gridMeasureBoundaries, parse } from 'xenpaper-lang'
-import {
-  beatToNumber,
-  type DawProject,
-  type TempoChange,
-  type TimeSignatureChange,
-} from './project'
+import { Fraction } from 'xen-dev-utils/fraction'
+import type { DawProject, TempoChange, TimeSignatureChange } from './project'
 
 const DEFAULT_BPM = 120
 
@@ -33,12 +29,15 @@ const lastPointAtOrBefore = (
   return points[Math.max(0, low - 1)]!
 }
 
-const normalizeTempoChanges = (
-  changes: readonly TempoChange[],
-): Array<{ beat: number; bpm: number }> => {
+type TempoInput = Pick<TempoChange, 'bpm'> & {
+  readonly beat: TempoChange['beat'] | number
+  readonly id?: string
+}
+
+const normalizeTempoChanges = (changes: readonly TempoInput[]) => {
   const byBeat = new Map<number, number>()
   for (const change of changes) {
-    const changeBeat = beatToNumber(change.beat)
+    const changeBeat = change.beat.valueOf()
     if (!Number.isFinite(changeBeat) || changeBeat < 0) continue
     if (!Number.isFinite(change.bpm) || change.bpm <= 0) continue
     byBeat.set(changeBeat, change.bpm)
@@ -58,7 +57,7 @@ const normalizeTempoChanges = (
 export class TempoMap {
   readonly points: readonly TempoPoint[]
 
-  constructor(changes: readonly TempoChange[]) {
+  constructor(changes: readonly TempoInput[]) {
     const points: TempoPoint[] = []
     let seconds = 0
     let previousBeat = 0
@@ -160,3 +159,31 @@ export const measureBoundaries = (
   changes: readonly TimeSignatureChange[],
   endBeat: number,
 ): number[] => gridMeasureBoundaries(changes, endBeat).map((beat) => beat.valueOf())
+
+/** Project only the bars in view. Skip visually overlapping lines when zoomed out. */
+export const visibleMeasureBoundaries = (
+  changes: readonly TimeSignatureChange[],
+  firstBeat: number,
+  lastBeat: number,
+  pixelsPerBeat: number,
+): number[] => {
+  const first = new Fraction(firstBeat)
+  const last = new Fraction(lastBeat)
+  const result = new Set<number>()
+  changes.forEach((change, index) => {
+    const next = changes[index + 1]?.beat
+    const end = next && next.compare(last) < 0 ? next : last
+    if (end.compare(first) < 0 || change.beat.compare(end) > 0) return
+    const bar = new Fraction(change.numerator * 4, change.denominator)
+    if (bar.compare(0) <= 0) return
+    const stride = Math.max(1, Math.ceil(4 / (bar.valueOf() * pixelsPerBeat)))
+    const step = bar.mul(stride)
+    const start =
+      first.compare(change.beat) > 0
+        ? change.beat.add(step.mul(first.sub(change.beat).div(step).ceil()))
+        : change.beat
+    for (let cursor = start; cursor.compare(end) <= 0; cursor = cursor.add(step))
+      result.add(cursor.valueOf())
+  })
+  return [...result]
+}

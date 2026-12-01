@@ -1671,7 +1671,7 @@ describe('DawView', () => {
     await wrapper.get('textarea[aria-label="Xenpaper clip source"]').trigger('blur')
 
     expect(wrapper.get('button.clip').attributes('style')).toContain('width: 256px')
-    expect(wrapper.findAll('[aria-label="Piano roll preview"] i')).toHaveLength(0)
+    expect(wrapper.findAll('[aria-label="Piano roll preview"] i')).toHaveLength(3)
 
     await wrapper
       .get('[aria-label="Edit global tempo, time signature, and source"]')

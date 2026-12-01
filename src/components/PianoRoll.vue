@@ -1,48 +1,24 @@
 <script setup lang="ts">
-import { computed, ref, toRaw, watch } from 'vue'
-import type { Fraction } from 'xen-dev-utils/fraction'
+import { computed, ref, watch } from 'vue'
 import type { BeatTimedScore } from 'xenpaper-lang'
+import { pianoRollDisplay, type PianoRollDisplay, type PianoRollInspection } from '../piano-roll'
 
-const props = defineProps<{ score?: BeatTimedScore; theme?: 'light' | 'dark' }>()
-export interface PianoRollElementInfo {
-  index: number
-  label: string
-  kind: 'note'
-  pitchKind: string
-  cents: number
-  start: string
-  duration: string
-  end: string
-  dynamic: string
-  glissando?: {
-    segments: {
-      curve: string
-      fromCents: number
-      toCents: number
-      start: string
-      duration: string
-    }[]
-    holdDuration?: string
-  }
-}
-
-export interface PianoRollInspection {
-  inspected?: PianoRollElementInfo
-  selected: PianoRollElementInfo[]
-}
+const props = defineProps<{
+  score?: BeatTimedScore
+  preview?: PianoRollDisplay
+  theme?: 'light' | 'dark'
+}>()
+export type { PianoRollElementInfo, PianoRollInspection } from '../piano-roll'
 
 const emit = defineEmits<{ inspectionChange: [inspection: PianoRollInspection] }>()
 const hovered = ref<number>()
 const selected = ref<number[]>([])
 const selectionStart = ref<{ x: number; y: number }>()
 const selectionEnd = ref<{ x: number; y: number }>()
-const notes = computed(() => props.score?.events.filter((event) => event.kind === 'note') ?? [])
-// Values deliberately contain frozen exact-form internals. Calling methods through a deep
-// Vue proxy violates the Proxy invariants for those non-configurable properties.
-const raw = <T>(value: T) => toRaw(value)
-const beat = (value: { valueOf(): number }) => raw(value).valueOf()
-const cents = (note: (typeof notes.value)[number]) => beat(note.pitch.value)
-const duration = computed(() => (props.score ? beat(props.score.duration) : 0))
+const display = computed(() => props.preview ?? (props.score && pianoRollDisplay(props.score)))
+const notes = computed(() => display.value?.notes ?? [])
+const cents = (note: (typeof notes.value)[number]) => note.info.cents
+const duration = computed(() => display.value?.duration ?? 0)
 const pitchBounds = computed(() => {
   let minimum = 0
   let maximum = 1200
@@ -62,90 +38,29 @@ const rulerWidth = 70
 const rulerGuideStart = -1000
 const rightPadding = 50
 const gridBottom = 275
-const width = computed(() => Math.max(640, rulerWidth + duration.value * 100 + rightPadding))
+const pixelsPerBeat = computed(() => Math.min(100, 100_000 / Math.max(1, duration.value)))
+const width = computed(() =>
+  Math.max(640, rulerWidth + duration.value * pixelsPerBeat.value + rightPadding),
+)
 const height = 320
-const x = (value: { valueOf(): number }) => rulerWidth + beat(value) * 100
+const x = (value: number) => rulerWidth + value * pixelsPerBeat.value
 const y = (value: number) => 15 + ((high.value - value) / (high.value - low.value)) * 255
 const rows = computed(() => {
   const result: number[] = []
-  for (let value = low.value; value <= high.value; value += 100) result.push(value)
+  const step = Math.max(1, Math.ceil((high.value - low.value) / 20_000)) * 100
+  for (let value = low.value; value <= high.value; value += step) result.push(value)
   return result
 })
-const beatLines = computed(() =>
-  Array.from({ length: Math.ceil(duration.value) + 1 }, (_, beat) => beat),
-)
+const beatLines = computed(() => {
+  const step = Math.max(1, Math.ceil(duration.value / 1_000))
+  return Array.from({ length: Math.ceil(duration.value / step) + 1 }, (_, beat) => beat * step)
+})
 const inspectedNote = computed(() =>
   hovered.value === undefined ? undefined : notes.value[hovered.value],
 )
-const noteEnd = (note: (typeof notes.value)[number]) => raw(note.start).add(raw(note.duration))
-const tooltip = (note: (typeof notes.value)[number]) =>
-  note.label ??
-  (note.pitch.kind === 'frequency' ? undefined : note.pitch.spelling?.raw) ??
-  `${cents(note).toFixed(2)}¢`
-const formatBeat = (value: Fraction) => {
-  const fraction = raw(value)
-  const whole = Math.floor(fraction.n / fraction.d)
-  const remainder = fraction.n % fraction.d
-  const sign = fraction.s < 0 ? '−' : ''
-  if (!remainder) return `${sign}${whole}`
-  return whole ? `${sign}${whole} ${remainder}/${fraction.d}` : `${sign}${remainder}/${fraction.d}`
-}
-const formatDynamic = (value: Fraction) => {
-  const dynamic = raw(value)
-  return `${formatBeat(dynamic)} (${(dynamic.valueOf() * 100).toFixed(2)}%)`
-}
-const pitchCents = (pitch: (typeof notes.value)[number]['pitch']) => beat(pitch.value)
-const finalAutomationSegment = (note: (typeof notes.value)[number]) => {
-  const segments = note.automation?.segments
-  return segments?.[segments.length - 1]
-}
-const glissandoInfo = (note: (typeof notes.value)[number]) => {
-  const automation = note.automation!
-  const zero = raw(note.duration).sub(note.duration)
-  const finalSegment = finalAutomationSegment(note)
-  const holdDuration = raw(note.duration).sub(
-    (finalSegment?.start ?? zero).add(finalSegment?.duration ?? automation.duration),
-  )
-  return {
-    segments: (
-      automation.segments ?? [
-        {
-          ...automation,
-          start: zero,
-        },
-      ]
-    ).map((segment) => ({
-      curve: segment.curve,
-      fromCents: pitchCents(segment.from),
-      toCents: pitchCents(segment.to),
-      start: formatBeat(segment.start),
-      duration: formatBeat(segment.duration),
-    })),
-    ...(holdDuration.n ? { holdDuration: formatBeat(holdDuration) } : {}),
-  }
-}
-const elementInfo = (note: (typeof notes.value)[number], index: number): PianoRollElementInfo => ({
-  index,
-  label: tooltip(note),
-  kind: 'note',
-  pitchKind: note.pitch.kind,
-  cents: cents(note),
-  start: formatBeat(note.start),
-  duration: formatBeat(note.duration),
-  end: formatBeat(noteEnd(note)),
-  dynamic: formatDynamic(note.dynamic),
-  ...(note.automation
-    ? {
-        glissando: glissandoInfo(note),
-      }
-    : {}),
-})
 const inspection = computed<PianoRollInspection>(() => ({
-  inspected:
-    hovered.value === undefined
-      ? undefined
-      : elementInfo(notes.value[hovered.value]!, hovered.value),
-  selected: selected.value.map((index) => elementInfo(notes.value[index]!, index)),
+  inspected: inspectedNote.value?.info,
+  selected: selected.value.flatMap((index) => notes.value[index]?.info ?? []),
 }))
 watch(inspection, (value) => emit('inspectionChange', value), { immediate: true })
 watch(notes, () => {
@@ -191,7 +106,7 @@ const finishSelection = (event: MouseEvent) => {
   const bottom = Math.max(selectionStart.value.y, selectionEnd.value.y)
   selected.value = notes.value.flatMap((note, index) => {
     const noteLeft = x(note.start)
-    const noteRight = noteLeft + Math.max(2, beat(note.duration) * 100)
+    const noteRight = noteLeft + Math.max(2, note.duration * pixelsPerBeat.value)
     const noteTop = y(cents(note)) - 5
     const noteBottom = noteTop + 10
     return noteRight >= left && noteLeft <= right && noteBottom >= top && noteTop <= bottom
@@ -240,13 +155,13 @@ const selectionBox = computed(() => {
             :y1="y(row)"
             :y2="y(row)"
           />
-          <template v-if="score">
+          <template v-if="display">
             <line
               v-for="lineBeat in beatLines"
               :key="lineBeat"
               class="beat-line"
-              :x1="rulerWidth + lineBeat * 100"
-              :x2="rulerWidth + lineBeat * 100"
+              :x1="x(lineBeat)"
+              :x2="x(lineBeat)"
               y1="10"
               :y2="gridBottom"
             />
@@ -260,8 +175,11 @@ const selectionBox = computed(() => {
               :y2="y(cents(inspectedNote))"
             />
             <g
-              v-for="boundary in [inspectedNote.start, noteEnd(inspectedNote)]"
-              :key="formatBeat(boundary)"
+              v-for="[boundary, label] in [
+                [inspectedNote.start, inspectedNote.info.start],
+                [inspectedNote.end, inspectedNote.info.end],
+              ] as const"
+              :key="label"
             >
               <line
                 class="boundary-line"
@@ -270,7 +188,7 @@ const selectionBox = computed(() => {
                 :y1="y(cents(inspectedNote))"
                 y2="292"
               />
-              <text class="beat-label" :x="x(boundary)" y="307">{{ formatBeat(boundary) }}</text>
+              <text class="beat-label" :x="x(boundary)" y="307">{{ label }}</text>
             </g>
           </template>
           <rect
@@ -280,13 +198,13 @@ const selectionBox = computed(() => {
             :class="{ inspected: hovered === index, selected: selected.includes(index) }"
             :x="x(note.start)"
             :y="y(cents(note)) - 5"
-            :width="Math.max(2, beat(note.duration) * 100)"
+            :width="Math.max(2, note.duration * pixelsPerBeat)"
             height="10"
             @mouseenter="hovered = index"
             @mouseleave="hovered = undefined"
             @click="selectNote(index)"
           >
-            <title>{{ tooltip(note) }}</title>
+            <title>{{ note.info.label }}</title>
           </rect>
           <rect
             v-if="selectionBox"

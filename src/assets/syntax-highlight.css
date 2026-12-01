@@ -69,3 +69,9 @@
   text-decoration: underline wavy var(--xenpaper-light-red);
   text-underline-offset: 0.15em;
 }
+
+.syntax-error {
+  color: var(--xenpaper-light-red);
+  text-decoration: underline wavy currentColor;
+  text-underline-offset: 0.15em;
+}

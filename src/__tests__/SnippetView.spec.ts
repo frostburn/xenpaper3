@@ -16,6 +16,7 @@ vi.mock('../daw/audio-engine', () => ({
     context = { state: 'suspended', resume: audio.resume }
     play = audio.play
     stop = audio.stop
+    cancelPendingPlay = () => {}
     dispose = audio.dispose
     positionBeats = 1
   },
@@ -104,6 +105,32 @@ describe('snippet view', () => {
     expect(audio.play).not.toHaveBeenCalled()
     wrapper.unmount()
     expect(audio.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the previous preview and active audio while an invalid draft is being edited', async () => {
+    audio.resume.mockResolvedValue(undefined)
+    audio.play.mockResolvedValue(undefined)
+    const { wrapper } = await open()
+    const editor = wrapper.get('textarea[aria-label="Xenpaper snippet source"]')
+    await editor.setValue('C D')
+    await editor.trigger('blur')
+    await flushPromises()
+    expect(wrapper.get('.duration').text()).toBe('2 beats')
+    await wrapper.get('[aria-label="Play"]').trigger('click')
+    await flushPromises()
+
+    await editor.setValue('C D (')
+    await editor.trigger('blur')
+    await flushPromises()
+    expect(wrapper.get('.duration').text()).toBe('2 beats')
+    expect(editor.attributes('aria-invalid')).toBe('true')
+    expect(wrapper.get('.source-errors').text()).toBe('Line 1, column 6 · Unexpected end of input.')
+    expect(wrapper.get('.source-errors li').attributes('title')).toMatch(/^Expected /)
+    const play = wrapper.get<HTMLButtonElement>('[aria-label="Play"]')
+    expect(play.attributes('aria-pressed')).toBe('true')
+    expect(play.element.disabled).toBe(true)
+    expect(audio.stop).not.toHaveBeenCalled()
+    wrapper.unmount()
   })
 
   it('plays through the snippet tempo path and restarts and stops', async () => {
