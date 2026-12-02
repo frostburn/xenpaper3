@@ -19,6 +19,7 @@ defineProps<{
   solo?: boolean
 }>()
 const emit = defineEmits<{
+  'draft-change': [source: string, sourceKey?: string]
   'update-source': [source: string, sourceKey?: string]
   delete: []
   duplicate: []
@@ -80,6 +81,7 @@ defineExpose({ focus: () => editor.value?.focus() })
       :playing-ranges="playingRanges"
       :line-carets="lineCarets"
       :rows="14"
+      @draft-change="(source, sourceKey) => emit('draft-change', source, sourceKey)"
       @update:source="(source, sourceKey) => emit('update-source', source, sourceKey)"
       @play-from="emit('play-from', $event)"
     />

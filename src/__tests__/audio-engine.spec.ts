@@ -8,7 +8,12 @@ import { deferred } from './deferred'
 
 vi.mock('../daw/web-audio-playback', () => {
   class MockSession {
-    start = vi.fn<() => void>()
+    start = vi.fn<(time?: number) => void>()
+    fadeIn = vi.fn<(time: number, duration: number) => void>()
+    fadeOut = vi.fn<(time: number, duration: number) => void>()
+    cancelFadeOut = vi.fn<(time: number) => void>()
+    positionTime = 0.12
+    transport = { contextTimeAt: (position: number) => position + 0.2 }
     stop = vi.fn<() => void>()
     dispose = vi.fn<() => void>()
   }
@@ -29,6 +34,54 @@ afterEach(() => {
 })
 
 describe('DAW playback preparation', () => {
+  it('queues edited notes on the audible beat and cancels superseded replacements', async () => {
+    const ticks: EventTarget[] = []
+    const context = {
+      currentTime: 0.32,
+      createConstantSource: () => {
+        const tick = Object.assign(new EventTarget(), {
+          start: vi.fn<() => void>(),
+          stop: vi.fn<(_time?: number) => void>(),
+        })
+        ticks.push(tick)
+        return tick
+      },
+    }
+    vi.spyOn(swPatch, 'registerMathWorklets').mockResolvedValue()
+    const engine = new DawAudioEngine(context as unknown as AudioContext)
+    const project = createDefaultProject()
+    const lane = project.instrumentLanes[0]!
+    lane.clips.push({ id: 'clip', start: beat(0), length: beat(4), source: 'C===' })
+    await engine.play(project)
+    const old = vi.mocked(WebAudioPlaybackSession).mock.results[0]!.value
+    const edit = (source: string) =>
+      engine.applyClipEdits([{ laneId: lane.id, clipId: 'clip', source }])
+
+    const superseded = edit('E===')
+    await vi.waitFor(() => expect(ticks).toHaveLength(1))
+    expect(old.stop).not.toHaveBeenCalled()
+    expect(engine.playbackPlan?.startBeat).toBe(0)
+    engine.cancelPendingPlay()
+    await expect(superseded).resolves.toBeUndefined()
+    expect(old.cancelFadeOut).toHaveBeenCalledWith(0.7)
+    expect(vi.mocked(WebAudioPlaybackSession).mock.results[1]!.value.dispose).toHaveBeenCalledOnce()
+
+    const queued = edit('G===')
+    await vi.waitFor(() => expect(ticks).toHaveLength(2))
+    const incoming = vi.mocked(WebAudioPlaybackSession).mock.results[2]!.value
+    expect(incoming.start).toHaveBeenCalledWith(0.7)
+    expect(old.fadeOut).toHaveBeenLastCalledWith(0.7, 0.005)
+    expect(old.stop).not.toHaveBeenCalled()
+
+    context.currentTime = 0.706
+    ticks[1]!.dispatchEvent(new Event('ended'))
+    await expect(queued).resolves.toMatchObject({ startBeat: 1 })
+    expect(engine.playbackPlan?.lanes[0]?.clipSources).toEqual({ clip: 'G===' })
+    expect(engine.playbackPlan?.lanes[0]?.notes[0]?.pitch.initialValue).toBeGreaterThan(600)
+    expect(old.stop).toHaveBeenCalledOnce()
+    engine.dispose()
+  })
+
   it('routes playback through an analyser connected to the audio destination', async () => {
     const destination = {} as AudioDestinationNode
     const analyser = {

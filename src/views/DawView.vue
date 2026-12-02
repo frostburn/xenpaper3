@@ -73,6 +73,9 @@ const playbackError = ref('')
 const renderTailSeconds = ref(2)
 const rendering = ref(false)
 const playbackPending = ref(false)
+const liveEditPending = ref(false)
+const clipDrafts = new Set<string>()
+let liveEditRequest = 0
 let playTimer: ReturnType<typeof setInterval> | undefined
 let audioEngine: DawAudioEngine | undefined
 const outputAnalyser = ref<AnalyserNode | null>(null)
@@ -264,11 +267,13 @@ watch(
   [project, previewRequest],
   ([target, request], previous) => {
     if (target !== previous?.[0]) {
+      clipDrafts.clear()
       previewCompiler.dispose()
       lastClipNotes.value = new Map()
       lastMeterChanges.value = undefined
       previewReply.value = undefined
     }
+    cancelLiveEdit()
     previewError.value = ''
     // The input contains only score context and authored source, never derived lengths.
     previewCompiler.run({ kind: 'daw', input: previewInput.value }, (reply) => {
@@ -304,10 +309,45 @@ watch(
         for (const { clip, length } of changed) clip.length = length
         history.refresh(JSON.stringify(target))
       }
+      applyLiveClips(target, result)
     })
   },
   { immediate: true },
 )
+
+function cancelLiveEdit() {
+  liveEditRequest++
+  liveEditPending.value = false
+  if (playing.value && !playbackPending.value) audioEngine?.cancelPendingPlay()
+}
+
+function applyLiveClips(target: DawProject, result: DawPreview) {
+  const engine = audioEngine
+  if (!engine || !playing.value || playbackPending.value) return
+  const edits = target.instrumentLanes.flatMap((lane) =>
+    lane.clips.flatMap((clip) =>
+      result.lanes[lane.id]?.clips[clip.id]?.length &&
+      !clipDrafts.has(clipSourceKey(lane.id, clip.id))
+        ? [{ laneId: lane.id, clipId: clip.id, source: clip.source }]
+        : [],
+    ),
+  )
+  const pendingEdit = engine.applyClipEdits(edits)
+  if (!pendingEdit) return
+  const revision = ++liveEditRequest
+  liveEditPending.value = true
+  void pendingEdit
+    .then((plan) => {
+      if (playing.value && plan && plan === engine.playbackPlan) activePlan.value = plan
+    })
+    .catch((error: unknown) => {
+      if (revision === liveEditRequest)
+        playbackError.value = error instanceof Error ? error.message : String(error)
+    })
+    .finally(() => {
+      if (revision === liveEditRequest) liveEditPending.value = false
+    })
+}
 
 const clearPlayTimer = () => {
   if (playTimer !== undefined) clearInterval(playTimer)
@@ -315,6 +355,7 @@ const clearPlayTimer = () => {
 }
 
 const finishPlayback = () => {
+  liveEditPending.value = false
   playing.value = false
   activePlan.value = undefined
   playhead.value = 0
@@ -359,6 +400,7 @@ const editGlobalSettings = () => {
 }
 
 const startPlayback = async (fromBeat: number, playbackProject = project.value) => {
+  cancelLiveEdit()
   const requestId = ++playbackRequestId
   playbackPending.value = true
   playbackError.value = ''
@@ -394,6 +436,7 @@ const startPlayback = async (fromBeat: number, playbackProject = project.value) 
 }
 
 const pausePlayback = () => {
+  cancelLiveEdit()
   playbackRequestId += 1
   playbackPending.value = false
   audioEngine?.stop()
@@ -534,7 +577,13 @@ function clipSourceKey(laneId: string, clipId: string) {
   return `${laneId}\u0000${clipId}`
 }
 
+const onClipDraft = (_source: string, sourceKey?: string) => {
+  if (sourceKey !== undefined) clipDrafts.add(sourceKey)
+  cancelLiveEdit()
+}
+
 const updateClipSourceById = (source: string, sourceKey?: string) => {
+  if (sourceKey !== undefined) clipDrafts.delete(sourceKey)
   const clip = sourceKey
     ? project.value.instrumentLanes
         .flatMap((lane) =>
@@ -542,7 +591,9 @@ const updateClipSourceById = (source: string, sourceKey?: string) => {
         )
         .find((entry) => entry.sourceKey === sourceKey)?.clip
     : selectedClip.value
-  if (clip) updateClipSource(clip, source)
+  if (clip?.source === source && currentPreview.value)
+    applyLiveClips(project.value, currentPreview.value)
+  else if (clip) updateClipSource(clip, source)
 }
 
 const replaceProject = (source: string) => {
@@ -861,6 +912,7 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="projectLoadError" class="playback-error" role="alert">{{ projectLoadError }}</p>
     <p v-if="playbackError" class="playback-error" role="alert">{{ playbackError }}</p>
+    <p v-if="liveEditPending" role="status">Applying clip edits…</p>
     <p v-if="previewError" class="playback-error" role="alert">{{ previewError }}</p>
     <MixerView
       v-if="workspaceView === 'mixer'"
@@ -1022,6 +1074,7 @@ onBeforeUnmount(() => {
           :playing-ranges="selectedClipPlayingRanges"
           :line-carets="selectedClipPreview?.lineCarets"
           :solo="soloSelectedClip"
+          @draft-change="onClipDraft"
           @update-source="updateClipSourceById"
           @delete="deleteSelectedClip"
           @duplicate="duplicateSelectedClip"

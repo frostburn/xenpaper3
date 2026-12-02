@@ -20,6 +20,7 @@ const props = withDefaults(
   { rows: 3 },
 )
 const emit = defineEmits<{
+  'draft-change': [source: string, sourceKey?: string]
   'update:source': [source: string, sourceKey?: string]
   'play-from': [beat: number]
 }>()
@@ -61,6 +62,7 @@ function commitDraft() {
 
 const updateDraft = (event: Event) => {
   draft.value = (event.target as HTMLTextAreaElement).value
+  emit('draft-change', draft.value, props.sourceKey)
   if (updateTimer) clearTimeout(updateTimer)
   // Parsing drives highlighting, diagnostics, clip sizing, and the piano roll. Keep
   // the textarea responsive and let that work happen once after a burst of typing.
