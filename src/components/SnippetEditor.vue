@@ -258,16 +258,15 @@ onBeforeUnmount(() => {
       </div>
       <span
         class="preparing"
-        :class="{ pending }"
-        :role="pending ? 'status' : undefined"
-        :aria-hidden="!pending"
-        >Preparing audio…</span
+        :class="{ pending, 'live-status': liveStatus }"
+        :role="pending || liveStatus ? 'status' : undefined"
+        :aria-hidden="!pending && !liveStatus"
+        >{{ pending ? 'Preparing audio…' : liveStatus }}</span
       >
       <span v-if="!simplified && lastPreview" class="duration"
         >{{ lastPreview.duration }} beats</span
       >
     </div>
-    <p v-if="liveStatus" role="status">{{ liveStatus }}</p>
     <p v-if="audioError || live.error.value" role="alert" class="error">
       {{ audioError || live.error.value }}
     </p>
@@ -331,11 +330,22 @@ onBeforeUnmount(() => {
   padding: 0.75rem 0;
 }
 .preparing {
+  flex: none;
+  inline-size: 12rem;
+  max-inline-size: 100%;
+  min-block-size: 1.25rem;
+  line-height: 1.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   opacity: 0;
   transition: opacity 100ms ease-out;
 }
+.preparing.live-status,
 .preparing.pending {
   opacity: 1;
+}
+.preparing.pending {
   transition: opacity 200ms ease-in 150ms;
 }
 @media (prefers-reduced-motion: reduce) {

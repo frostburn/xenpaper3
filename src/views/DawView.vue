@@ -842,6 +842,7 @@ onBeforeUnmount(() => {
           stroke-style="#61dafb"
         />
       </div>
+      <span class="playback-status" role="status">{{ liveStatus }}</span>
       <div class="history-controls" aria-label="Edit history">
         <button
           type="button"
@@ -916,7 +917,6 @@ onBeforeUnmount(() => {
       </ToggleSwitch>
     </div>
     <p v-if="projectLoadError" class="playback-error" role="alert">{{ projectLoadError }}</p>
-    <p v-if="liveStatus" role="status">{{ liveStatus }}</p>
     <p v-if="playbackError || live.error.value" class="playback-error" role="alert">
       {{ playbackError || live.error.value }}
     </p>
@@ -1224,6 +1224,16 @@ onBeforeUnmount(() => {
   padding: 0.55rem;
   border-block: 1px solid var(--xenpaper-slate-500);
   background: var(--xenpaper-slate-875);
+}
+.playback-status {
+  flex: none;
+  inline-size: 12rem;
+  max-inline-size: 100%;
+  min-block-size: 1.25rem;
+  line-height: 1.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .history-controls {
   display: flex;
