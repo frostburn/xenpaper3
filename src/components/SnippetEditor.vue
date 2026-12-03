@@ -13,6 +13,8 @@ import InstrumentSettings from './daw/InstrumentSettings.vue'
 import PianoRoll from './PianoRoll.vue'
 import { ScoreSourceError } from '../daw/score'
 import type { PlaybackNote } from '../daw/playback-plan'
+import { useLivePlayback } from '../daw/live-playback'
+import { provideSourceDrafts } from '../daw/source-drafts'
 import { ScoreWorkerClient } from '../live-score-client'
 import { previewLimitDiagnostic, readPlaybackSnapshot, type SnippetPreview } from '../live-score'
 
@@ -42,6 +44,7 @@ const settingsLane = computed<PitchedInstrumentLane>(() => ({
   ...snippet.value.lane,
 }))
 const audioError = ref('')
+const hasSourceDraft = provideSourceDrafts()
 const playing = ref(false)
 const pending = ref(false)
 const playhead = ref(0)
@@ -56,27 +59,79 @@ const playingRanges = computed(() =>
 
 const compiler = new ScoreWorkerClient()
 const fullCompiler = new ScoreWorkerClient()
+const liveCompiler = new ScoreWorkerClient()
 const request = computed(() => JSON.stringify(snippet.value))
 const reply = shallowRef<{ request: string; result: SnippetPreview }>()
 const lastPreview = shallowRef<SnippetPreview>()
 const current = computed(() =>
   reply.value?.request === request.value ? reply.value.result : undefined,
 )
-const canPlay = computed(
-  () =>
-    current.value?.playback ||
-    current.value?.diagnostics.some(({ code }) => code === 'XP_EXPANSION_LIMIT'),
+const previewLimited = computed(() =>
+  current.value?.diagnostics.some(({ code }) => code === 'XP_EXPANSION_LIMIT'),
 )
+const canPlay = computed(() => current.value?.playback || previewLimited.value)
+const fullLivePreview = shallowRef<{ key: string; result: SnippetPreview }>()
+const preparingLivePreview = ref(false)
+
+watch([current, playing, pending, hasSourceDraft], (_, __, onCleanup) => {
+  fullLivePreview.value = undefined
+  if (!previewLimited.value || !playing.value || pending.value || hasSourceDraft.value) return
+  const key = request.value
+  preparingLivePreview.value = true
+  liveCompiler.run(
+    { kind: 'snippet', snippet: JSON.parse(key) as Snippet, full: true },
+    (reply) => {
+      preparingLivePreview.value = false
+      if (reply.kind === 'snippet') fullLivePreview.value = { key, result: reply.result }
+    },
+  )
+  onCleanup(() => liveCompiler.cancel())
+})
 
 let engine: DawAudioEngine | undefined
 let timer: ReturnType<typeof setInterval> | undefined
 let playRequest = 0
+const live = useLivePlayback(
+  () => {
+    const full = fullLivePreview.value
+    const result = full?.key === request.value ? full.result : current.value
+    if (
+      !playing.value ||
+      pending.value ||
+      hasSourceDraft.value ||
+      !result?.playback ||
+      !result.project
+    )
+      return
+    return { key: request.value, project: parseDawProject(result.project) }
+  },
+  () => engine,
+  SNIPPET_PLAYBACK_OPTIONS,
+  (plan, key) => {
+    active.value = {
+      source: (JSON.parse(key) as Snippet).source,
+      notes: plan.lanes[0]?.notes ?? [],
+    }
+  },
+)
+const liveStatus = computed(() => {
+  if (!playing.value || pending.value) return ''
+  if (
+    live.updating.value ||
+    preparingLivePreview.value ||
+    (!hasSourceDraft.value && !current.value)
+  )
+    return 'Updating playback…'
+  if (hasSourceDraft.value || request.value !== live.activeKey.value)
+    return 'Playing previous version'
+  return ''
+})
 
 watch(
   request,
   (revision) => {
     audioError.value = ''
-    if (playing.value || pending.value) stop()
+    if (pending.value) cancelPreparation()
     compiler.run({ kind: 'snippet', snippet: JSON.parse(revision) as Snippet }, (response) => {
       if (revision !== request.value || response.kind === 'cancelled') return
       if (props.simplified) compiler.dispose()
@@ -111,14 +166,21 @@ const finishPlayback = () => {
   timer = undefined
   active.value = undefined
   playing.value = false
+  live.cancel()
+  live.activeKey.value = undefined
   playhead.value = 0
 }
 
-function stop() {
+function cancelPreparation() {
   playRequest++
   fullCompiler.cancel()
-  engine?.stop()
+  engine?.cancelPendingPlay()
   pending.value = false
+}
+
+function stop() {
+  cancelPreparation()
+  engine?.stop()
   finishPlayback()
 }
 
@@ -133,7 +195,9 @@ const compileForPlayback = (snapshot: Snippet) =>
 
 const play = async () => {
   if (!canPlay.value || pending.value) return
-  const snapshot = JSON.parse(request.value) as Snippet
+  live.cancel()
+  const key = request.value
+  const snapshot = JSON.parse(key) as Snippet
   const revision = ++playRequest
   let result = current.value
   pending.value = true
@@ -151,6 +215,7 @@ const play = async () => {
     if (revision !== playRequest) return
     clearInterval(timer)
     active.value = { source: snapshot.source, notes: plan.lanes[0]?.notes ?? [] }
+    live.activeKey.value = key
     playhead.value = engine.positionBeats
     playing.value = true
     timer = setInterval(() => {
@@ -169,6 +234,7 @@ onBeforeUnmount(() => {
   compiler.cancel()
   compiler.dispose()
   fullCompiler.dispose()
+  liveCompiler.dispose()
   engine?.removeEventListener('ended', finishPlayback)
   engine?.dispose()
 })
@@ -192,16 +258,18 @@ onBeforeUnmount(() => {
       </div>
       <span
         class="preparing"
-        :class="{ pending }"
-        :role="pending ? 'status' : undefined"
-        :aria-hidden="!pending"
-        >Preparing audio…</span
+        :class="{ pending, 'live-status': liveStatus }"
+        :role="pending || liveStatus ? 'status' : undefined"
+        :aria-hidden="!pending && !liveStatus"
+        >{{ pending ? 'Preparing audio…' : liveStatus }}</span
       >
       <span v-if="!simplified && lastPreview" class="duration"
         >{{ lastPreview.duration }} beats</span
       >
     </div>
-    <p v-if="audioError" role="alert" class="error">{{ audioError }}</p>
+    <p v-if="audioError || live.error.value" role="alert" class="error">
+      {{ audioError || live.error.value }}
+    </p>
     <div class="workspace">
       <section aria-label="Clip editor" class="clip-editor">
         <h2 v-if="!simplified">Clip source</h2>
@@ -262,11 +330,22 @@ onBeforeUnmount(() => {
   padding: 0.75rem 0;
 }
 .preparing {
+  flex: none;
+  inline-size: 12rem;
+  max-inline-size: 100%;
+  min-block-size: 1.25rem;
+  line-height: 1.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   opacity: 0;
   transition: opacity 100ms ease-out;
 }
+.preparing.live-status,
 .preparing.pending {
   opacity: 1;
+}
+.preparing.pending {
   transition: opacity 200ms ease-in 150ms;
 }
 @media (prefers-reduced-motion: reduce) {

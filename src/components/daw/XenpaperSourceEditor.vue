@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { Diagnostic } from 'xenpaper-lang'
+import { reportSourceDraft } from '../../daw/source-drafts'
 import type { SourceLineCaret } from '../../daw/score'
 import XenpaperSourceHighlight from './XenpaperSourceHighlight.vue'
 import type { XenpaperHighlightToken } from '../../xenpaperSyntaxHighlight'
@@ -27,6 +28,7 @@ const textarea = ref<HTMLTextAreaElement>()
 const scroll = ref({ left: 0, top: 0 })
 const draft = ref(props.source)
 const isCommitted = computed(() => draft.value === props.source)
+const clearDraftReport = reportSourceDraft(isCommitted)
 const errors = computed(() =>
   isCommitted.value
     ? (props.diagnostics?.filter(({ severity }) => severity === 'error') ?? [])
@@ -83,6 +85,7 @@ const syncScroll = (event: Event) => {
 defineExpose({ focus: () => textarea.value?.focus() })
 onBeforeUnmount(() => {
   commitDraft()
+  clearDraftReport?.()
 })
 </script>
 

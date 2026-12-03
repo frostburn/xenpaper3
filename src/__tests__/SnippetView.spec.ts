@@ -3,11 +3,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import SnippetView from '../views/SnippetView.vue'
 import { createDefaultSnippet, decodeSnippet, encodeSnippet } from '../snippet'
+import {
+  createPlaybackPlan,
+  type PlaybackPlan,
+  type PlaybackPlanOptions,
+} from '../daw/playback-plan'
+import type { DawProject } from '../daw/project'
 import { deferred } from './deferred'
 
 const audio = vi.hoisted(() => ({
   resume: vi.fn<() => Promise<void>>(),
   play: vi.fn<(...args: unknown[]) => Promise<void>>(),
+  apply:
+    vi.fn<
+      (_project: DawProject, _options: PlaybackPlanOptions) => Promise<PlaybackPlan | undefined>
+    >(),
+  cancel: vi.fn<() => void>(),
+  plan: undefined as PlaybackPlan | undefined,
   stop: vi.fn<() => void>(),
   dispose: vi.fn<() => void>(),
 }))
@@ -15,6 +27,11 @@ vi.mock('../daw/audio-engine', () => ({
   DawAudioEngine: class extends EventTarget {
     context = { state: 'suspended', resume: audio.resume }
     play = audio.play
+    applyAtNextBeat = audio.apply
+    cancelPendingPlay = audio.cancel
+    get playbackPlan() {
+      return audio.plan
+    }
     stop = audio.stop
     dispose = audio.dispose
     positionBeats = 1
@@ -38,6 +55,8 @@ const open = async (hash = '') => {
 }
 afterEach(() => {
   vi.clearAllMocks()
+  audio.apply.mockReset()
+  audio.plan = undefined
   vi.unstubAllGlobals()
 })
 
@@ -106,7 +125,7 @@ describe('snippet view', () => {
     expect(audio.dispose).toHaveBeenCalledOnce()
   })
 
-  it('stops playback on a committed edit and retains the previous preview for invalid source', async () => {
+  it('retains the audible score and preview during an invalid edit', async () => {
     audio.resume.mockResolvedValue(undefined)
     audio.play.mockResolvedValue(undefined)
     const { wrapper } = await open()
@@ -126,9 +145,43 @@ describe('snippet view', () => {
     expect(wrapper.get('.source-errors').text()).toBe('Line 1, column 6 · Unexpected end of input.')
     expect(wrapper.get('.source-errors li').attributes('title')).toMatch(/^Expected /)
     const play = wrapper.get<HTMLButtonElement>('[aria-label="Play"]')
-    expect(play.attributes('aria-pressed')).toBe('false')
+    expect(play.attributes('aria-pressed')).toBe('true')
     expect(play.element.disabled).toBe(true)
-    expect(audio.stop).toHaveBeenCalledOnce()
+    expect(audio.stop).not.toHaveBeenCalled()
+    expect(audio.apply).not.toHaveBeenCalled()
+    expect(wrapper.get('[role="status"]').text()).toBe('Playing previous version')
+    wrapper.unmount()
+  })
+
+  it('queues source, tempo and instrument settings and cancels them on a newer draft', async () => {
+    audio.resume.mockResolvedValue(undefined)
+    audio.play.mockResolvedValue(undefined)
+    const boundary = deferred()
+    audio.apply.mockImplementation(async (project, options) => {
+      const plan = createPlaybackPlan(project, 1, options)
+      await boundary.promise
+      audio.plan = plan
+      return plan
+    })
+    const { wrapper } = await open()
+    await wrapper.get('[aria-label="Play"]').trigger('click')
+    await flushPromises()
+    const editor = wrapper.get('textarea[aria-label="Xenpaper snippet source"]')
+    await editor.setValue('@tempo(60bpm) A===')
+    await editor.trigger('blur')
+    await wrapper.get('[aria-label="Instrument gain"]').setValue('0.4')
+    await wrapper.get('[aria-label="Waveform"]').setValue('triangle')
+    await vi.waitFor(() => expect(audio.apply).toHaveBeenCalledOnce())
+    const [project, options] = audio.apply.mock.calls[0]!
+    expect(createPlaybackPlan(project, 1, options)).toMatchObject({
+      startTime: 1,
+      lanes: [{ gain: 0.4, instrument: { oscillatorType: 'triangle' } }],
+    })
+
+    await editor.setValue('@tempo(')
+    expect(audio.cancel).toHaveBeenCalledOnce()
+    expect(audio.stop).not.toHaveBeenCalled()
+    expect(wrapper.get('[aria-label="Play"]').attributes('aria-pressed')).toBe('true')
     wrapper.unmount()
   })
 

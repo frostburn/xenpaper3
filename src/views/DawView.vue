@@ -22,6 +22,8 @@ import TransportControls from '../components/daw/TransportControls.vue'
 import TimeDomainVisualiser from '../components/TimeDomainVisualiser.vue'
 import { DawAudioEngine, renderProjectToWavBlob } from '../daw/audio-engine'
 import type { PlaybackPlan } from '../daw/playback-plan'
+import { useLivePlayback } from '../daw/live-playback'
+import { provideSourceDrafts } from '../daw/source-drafts'
 import { ScoreWorkerClient } from '../live-score-client'
 import {
   dawPreviewInput,
@@ -68,6 +70,34 @@ const displayMode = ref<ClipDisplayMode>('piano-roll')
 const workspaceView = ref<'arrangement' | 'mixer'>('arrangement')
 const playing = ref(false)
 const activePlan = shallowRef<PlaybackPlan>()
+const hasSourceDraft = provideSourceDrafts()
+const playbackOptions = { deriveClipLengths: true }
+type ClipScope = { laneId: string; clipId: string }
+const soloScope = shallowRef<ClipScope>()
+
+const playbackProject = computed(() => {
+  const scope = soloScope.value
+  if (!scope) return project.value
+  const lane = project.value.instrumentLanes.find(({ id }) => id === scope.laneId)
+  const clip = lane?.clips.find(({ id }) => id === scope.clipId)
+  return {
+    ...project.value,
+    instrumentLanes: lane && clip ? [{ ...lane, clips: [clip] }] : [],
+  }
+})
+const playbackKey = computed(() => {
+  const { globalTrack, instrumentLanes, effectLanes } = playbackProject.value
+  return JSON.stringify({
+    globalTrack,
+    instrumentLanes: instrumentLanes.map((lane) => ({
+      ...lane,
+      name: undefined,
+      // Clip sizes from the preview are derived from source and may arrive later.
+      clips: lane.clips.map(({ id, start, source }) => ({ id, start, source })),
+    })),
+    effectLanes: effectLanes.map((effect) => ({ ...effect, name: undefined })),
+  })
+})
 const soloSelectedClip = ref(false)
 const playbackError = ref('')
 const renderTailSeconds = ref(2)
@@ -77,6 +107,24 @@ let playTimer: ReturnType<typeof setInterval> | undefined
 let audioEngine: DawAudioEngine | undefined
 const outputAnalyser = ref<AnalyserNode | null>(null)
 let playbackRequestId = 0
+const live = useLivePlayback(
+  () =>
+    playing.value && !playbackPending.value && !hasSourceDraft.value
+      ? { key: playbackKey.value, project: playbackProject.value }
+      : undefined,
+  () => audioEngine,
+  playbackOptions,
+  (plan) => {
+    activePlan.value = plan
+  },
+)
+const liveStatus = computed(() => {
+  if (!playing.value || playbackPending.value || !audioEngine) return ''
+  if (live.updating.value) return 'Updating playback…'
+  if (hasSourceDraft.value || playbackKey.value !== live.activeKey.value)
+    return 'Playing previous version'
+  return ''
+})
 const editor = ref<InstanceType<typeof ClipSourceEditor>>()
 const workspace = ref<HTMLElement>()
 const clipInspector = ref<HTMLElement>()
@@ -257,7 +305,6 @@ const restoreHistory = (redo = false) => {
   recordProject()
   const snapshot = redo ? history.redo() : history.undo()
   if (snapshot === undefined) return
-  stopPlayback()
   project.value = JSON.parse(snapshot, Fraction.reviver) as DawProject
   if (!selectedClip.value) selectedClipId.value = undefined
   if (!selectedLane.value) selectedLaneId.value = undefined
@@ -322,6 +369,8 @@ const clearPlayTimer = () => {
 
 const finishPlayback = () => {
   playing.value = false
+  live.cancel()
+  live.activeKey.value = undefined
   activePlan.value = undefined
   playhead.value = 0
   clearPlayTimer()
@@ -364,7 +413,9 @@ const editGlobalSettings = () => {
   selectedLaneId.value = undefined
 }
 
-const startPlayback = async (fromBeat: number, playbackProject = project.value) => {
+const startPlayback = async (fromBeat: number, scope?: ClipScope) => {
+  live.cancel()
+  soloScope.value = scope
   const requestId = ++playbackRequestId
   playbackPending.value = true
   playbackError.value = ''
@@ -382,12 +433,14 @@ const startPlayback = async (fromBeat: number, playbackProject = project.value) 
     audioEngine.addEventListener('ended', finishPlayback)
     if (audioEngine.context.state === 'suspended') await audioEngine.context.resume()
     if (requestId !== playbackRequestId) return
-    await audioEngine.play(playbackProject, fromBeat, { deriveClipLengths: true })
+    const key = playbackKey.value
+    await audioEngine.play(playbackProject.value, fromBeat, playbackOptions)
     if (requestId !== playbackRequestId) return
     clearPlayTimer()
     playhead.value = fromBeat
     playing.value = true
     activePlan.value = audioEngine.playbackPlan
+    live.activeKey.value = key
     playTimer = setInterval(() => {
       playhead.value = audioEngine?.positionBeats ?? playhead.value
     }, 25)
@@ -402,7 +455,9 @@ const startPlayback = async (fromBeat: number, playbackProject = project.value) 
 const pausePlayback = () => {
   playbackRequestId += 1
   playbackPending.value = false
+  live.cancel()
   audioEngine?.stop()
+  live.activeKey.value = undefined
   playing.value = false
   activePlan.value = undefined
   clearPlayTimer()
@@ -415,31 +470,26 @@ const togglePlayback = async () => {
 
 const seekPlayback = (at: number) => {
   const position = Math.max(0, at)
-  if (playing.value) void startPlayback(position)
+  if (playing.value) void startPlayback(position, soloScope.value)
   else playhead.value = position
 }
 
 const playSelectedClip = (relativeBeat = 0) => {
   if (!selectedLane.value || !selectedClip.value) return
   const fromBeat = beatToNumber(selectedClip.value.start) + relativeBeat
-  if (!soloSelectedClip.value) return startPlayback(fromBeat)
-  const soloLane = { ...selectedLane.value, clips: [selectedClip.value] }
-  return startPlayback(fromBeat, { ...project.value, instrumentLanes: [soloLane] })
+  const scope = soloSelectedClip.value
+    ? { laneId: selectedLane.value.id, clipId: selectedClip.value.id }
+    : undefined
+  return startPlayback(fromBeat, scope)
 }
 
 const updateSoloSelectedClip = (solo: boolean) => {
   soloSelectedClip.value = solo
-  if (!playing.value && !playbackPending.value) return
-
   const lane = selectedLane.value
   const clip = selectedClip.value
-  if (!solo || !lane || !clip) {
-    void startPlayback(playhead.value)
-    return
-  }
-
-  const soloLane = { ...lane, clips: [clip] }
-  void startPlayback(playhead.value, { ...project.value, instrumentLanes: [soloLane] })
+  const scope = solo && lane && clip ? { laneId: lane.id, clipId: clip.id } : undefined
+  if (playbackPending.value) void startPlayback(playhead.value, scope)
+  else if (playing.value) soloScope.value = scope
 }
 
 const toggleLaneCollapse = (laneId: string) => {
@@ -792,6 +842,7 @@ onBeforeUnmount(() => {
           stroke-style="#61dafb"
         />
       </div>
+      <span class="playback-status" role="status">{{ liveStatus }}</span>
       <div class="history-controls" aria-label="Edit history">
         <button
           type="button"
@@ -866,7 +917,9 @@ onBeforeUnmount(() => {
       </ToggleSwitch>
     </div>
     <p v-if="projectLoadError" class="playback-error" role="alert">{{ projectLoadError }}</p>
-    <p v-if="playbackError" class="playback-error" role="alert">{{ playbackError }}</p>
+    <p v-if="playbackError || live.error.value" class="playback-error" role="alert">
+      {{ playbackError || live.error.value }}
+    </p>
     <p v-if="previewError" class="playback-error" role="alert">{{ previewError }}</p>
     <MixerView
       v-if="workspaceView === 'mixer'"
@@ -1171,6 +1224,16 @@ onBeforeUnmount(() => {
   padding: 0.55rem;
   border-block: 1px solid var(--xenpaper-slate-500);
   background: var(--xenpaper-slate-875);
+}
+.playback-status {
+  flex: none;
+  inline-size: 12rem;
+  max-inline-size: 100%;
+  min-block-size: 1.25rem;
+  line-height: 1.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .history-controls {
   display: flex;

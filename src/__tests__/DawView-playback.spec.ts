@@ -9,6 +9,8 @@ import { deferred } from './deferred'
 const controls = vi.hoisted(() => ({
   resume: vi.fn<() => Promise<void>>(),
   play: vi.fn<(_project: unknown, _fromBeat?: number) => Promise<void>>(),
+  apply: vi.fn<(_project: DawProject) => Promise<PlaybackPlan | undefined>>(),
+  cancel: vi.fn<() => void>(),
   plan: undefined as PlaybackPlan | undefined,
 }))
 
@@ -17,6 +19,8 @@ vi.mock('../daw/audio-engine', () => ({
     context = { state: 'suspended', resume: controls.resume }
     analyser = null
     play = controls.play
+    applyAtNextBeat = controls.apply
+    cancelPendingPlay = controls.cancel
     stop = vi.fn<() => void>()
     dispose = vi.fn<() => void>()
     positionBeats = 0
@@ -30,6 +34,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   controls.resume.mockReset()
   controls.play.mockReset()
+  controls.apply.mockReset()
+  controls.cancel.mockReset()
   controls.plan = undefined
 })
 
@@ -85,26 +91,28 @@ describe('DAW asynchronous playback controls', () => {
     wrapper.unmount()
   })
 
-  it('restarts running playback when clip solo is enabled or disabled', async () => {
+  it('queues solo changes without restarting running playback', async () => {
     vi.stubGlobal('AudioContext', class {})
     controls.resume.mockResolvedValue(undefined)
     controls.play.mockResolvedValue(undefined)
+    controls.apply.mockImplementation(async (project) => {
+      controls.plan = createPlaybackPlan(project, 1)
+      return controls.plan
+    })
     const wrapper = mount(DawView)
     await wrapper.getComponent(PitchedLane).trigger('dblclick', { clientX: 64 })
-
+    await wrapper.get('button.add-lane').trigger('click')
     await wrapper.get('[aria-label="Play"]').trigger('click')
     await flushPromises()
-    const fullProject = controls.play.mock.calls[0]![0]
 
     await wrapper.get('[aria-label="Solo clip playback"]').trigger('click')
-    await flushPromises()
-    expect(controls.play).toHaveBeenCalledTimes(2)
-    expect(controls.play.mock.calls[1]![0]).not.toBe(fullProject)
+    await vi.waitFor(() => expect(controls.apply).toHaveBeenCalledTimes(1))
+    expect(controls.apply.mock.calls[0]![0].instrumentLanes).toHaveLength(1)
 
     await wrapper.get('[aria-label="Solo clip playback"]').trigger('click')
-    await flushPromises()
-    expect(controls.play).toHaveBeenCalledTimes(3)
-    expect(controls.play.mock.calls[2]![0]).toBe(fullProject)
+    await vi.waitFor(() => expect(controls.apply).toHaveBeenCalledTimes(2))
+    expect(controls.apply.mock.calls[1]![0].instrumentLanes).toHaveLength(2)
+    expect(controls.play).toHaveBeenCalledOnce()
     wrapper.unmount()
   })
 
@@ -169,31 +177,41 @@ describe('DAW asynchronous playback controls', () => {
     wrapper.unmount()
   })
 
-  it('uses the moved clip position on the next Play and clears its stale highlight', async () => {
+  it('queues the moved position with new source and clears the stale highlight', async () => {
     vi.stubGlobal('AudioContext', class {})
     controls.resume.mockResolvedValue(undefined)
     controls.play.mockImplementation(async (project, fromBeat) => {
       controls.plan = createPlaybackPlan(project as DawProject, fromBeat)
     })
+    const boundary = deferred()
+    controls.apply.mockImplementation(async (project) => {
+      const plan = createPlaybackPlan(project, 1)
+      await boundary.promise
+      controls.plan = plan
+      return plan
+    })
     const wrapper = mount(DawView)
     const lane = wrapper.getComponent(PitchedLane)
     await lane.trigger('dblclick', { clientX: 0 })
-    const play = wrapper.get('[aria-label="Play from clip start"]')
-    await play.trigger('click')
+    await wrapper.get('[aria-label="Play from clip start"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('.source-editor [data-playing="true"]').exists()).toBe(true)
-    expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(0)
 
     lane.vm.$emit('move', lane.props('lane').clips[0]!, 4)
-    await flushPromises()
-    expect(controls.play).toHaveBeenCalledOnce()
+    const editor = wrapper.get('textarea[aria-label="Xenpaper clip source"]')
+    await editor.setValue('A B')
+    await editor.trigger('blur')
+    await vi.waitFor(() => expect(controls.apply).toHaveBeenCalledOnce())
     expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(0)
     expect(wrapper.find('.source-editor [data-playing="true"]').exists()).toBe(false)
 
-    await play.trigger('click')
+    boundary.resolve()
     await flushPromises()
-    expect(controls.play).toHaveBeenCalledTimes(2)
+    expect(controls.play).toHaveBeenCalledOnce()
     expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(4)
+    expect(Object.values(controls.plan?.lanes[0]?.clips ?? {})).toEqual([
+      { start: '4', source: 'A B' },
+    ])
     wrapper.unmount()
   })
 
