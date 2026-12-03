@@ -473,4 +473,32 @@ describe('Arrangement timeline', () => {
     expect(horizontal.defaultPrevented).toBe(true)
     expect(wrapper.emitted('update:scrollLeft')).toEqual([[64]])
   })
+
+  it('pans from the scroll hint and lane controls while leaving form fields alone', () => {
+    const wrapper = mount(ArrangementTimeline, {
+      props,
+      slots: { default: '<button type="button">Lane settings</button><input />' },
+    })
+    const shiftWheel = new WheelEvent('wheel', {
+      deltaY: 64,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    wrapper.get('.scroll-hint').element.dispatchEvent(shiftWheel)
+    expect(shiftWheel.defaultPrevented).toBe(true)
+
+    const horizontalWheel = new WheelEvent('wheel', {
+      deltaX: 32,
+      bubbles: true,
+      cancelable: true,
+    })
+    wrapper.get('button').element.dispatchEvent(horizontalWheel)
+    expect(horizontalWheel.defaultPrevented).toBe(true)
+
+    const inputWheel = new WheelEvent('wheel', { deltaX: 16, bubbles: true, cancelable: true })
+    wrapper.get('input').element.dispatchEvent(inputWheel)
+    expect(inputWheel.defaultPrevented).toBe(false)
+    expect(wrapper.emitted('update:scrollLeft')).toEqual([[64], [32]])
+  })
 })
