@@ -329,12 +329,21 @@ describe('SW Patch runtime', () => {
 
   it('provides native-style utility signal sources', () => {
     const worklets: MockAudioWorkletNode[] = []
+    const timingParameter = () => ({
+      value: 0,
+      setValueAtTime: vi.fn<(value: number, when: number) => void>(),
+      cancelScheduledValues: vi.fn<(when: number) => void>(),
+    })
     class MockAudioWorkletNode extends EventTarget {
       port = {
         onmessage: null as ((event: MessageEvent) => void) | null,
         postMessage: vi.fn<(message: unknown) => void>(),
       }
+      startTime = timingParameter()
+      stopped = timingParameter()
       parameters = new Map<string, { value: number }>([
+        ['startTime', this.startTime],
+        ['stopped', this.stopped],
         ['frequency', { value: 440 }],
         ['detune', { value: 0 }],
       ])
@@ -346,6 +355,7 @@ describe('SW Patch runtime', () => {
         readonly options: { numberOfInputs: number },
       ) {
         super()
+        if (name === 'sw-patch-time') this.parameters.set('startTimeRemainder', { value: 0 })
         worklets.push(this)
       }
     }
@@ -361,11 +371,16 @@ describe('SW Patch runtime', () => {
         '    phase.start(start)\n' +
         '    noise.start()\n' +
         '    random.start()\n' +
+        '    phase.stop(start + 1s)\n' +
+        '    phase.stop(start + 2s)\n' +
         '    ret phase\n',
       context,
     )
 
-    const phase = (patch.sources as PatchFunction)(Quantity.unit(6, 's')) as MockAudioWorkletNode
+    const start = 32768 + 1 / 48000
+    const phase = (patch.sources as PatchFunction)(
+      Quantity.unit(start, 's'),
+    ) as MockAudioWorkletNode
     expect(worklets.map(({ name }) => name).slice(-4)).toEqual([
       'sw-patch-time',
       'sw-patch-phaser',
@@ -375,19 +390,27 @@ describe('SW Patch runtime', () => {
     expect(phase.options).toEqual({ numberOfInputs: 0 })
     expect(phase.parameters.get('frequency')?.value).toBe(2)
     expect(phase.parameters.get('detune')?.value).toBe(100)
-    expect(worklets.at(-4)?.port.postMessage).toHaveBeenCalledWith({ type: 'start', when: 6 })
-    expect(worklets.at(-2)?.port.postMessage).toHaveBeenCalledWith({ type: 'start', when: 4 })
-    expect(worklets.at(-1)?.port.postMessage).toHaveBeenCalledWith({ type: 'start', when: 4 })
+    const timeSource = worklets[0]!
+    expect(timeSource.startTime.setValueAtTime).toHaveBeenCalledWith(Math.fround(start), start)
+    expect(timeSource.parameters.get('startTimeRemainder')?.value).toBe(start - Math.fround(start))
+    expect(phase.stopped.cancelScheduledValues).toHaveBeenCalledTimes(2)
+    expect(phase.stopped.setValueAtTime.mock.calls).toEqual([
+      [1, start + 1],
+      [1, start + 2],
+    ])
+    expect(worklets.at(-2)?.startTime.setValueAtTime).toHaveBeenCalledWith(4, 4)
+    expect(worklets.at(-1)?.startTime.setValueAtTime).toHaveBeenCalledWith(4, 4)
 
     const ended = vi.fn<() => void>()
-    worklets.at(-4)?.addEventListener('ended', ended)
-    worklets.at(-4)?.port.onmessage?.({ data: 'ended' } as MessageEvent)
+    timeSource.addEventListener('ended', ended)
+    timeSource.port.onmessage?.({ data: 'ended' } as MessageEvent)
     expect(ended).toHaveBeenCalledOnce()
-    expect(worklets.at(-4)?.port.onmessage).toBeNull()
-    const completedSourceMessages = worklets.at(-4)?.port.postMessage.mock.calls.length
+    expect(timeSource.port.onmessage).toBeNull()
+    const completedStops = timeSource.stopped.setValueAtTime.mock.calls.length
 
     patch.dispose()
-    expect(worklets.at(-4)?.port.postMessage).toHaveBeenCalledTimes(completedSourceMessages!)
+    expect(timeSource.stopped.setValueAtTime).toHaveBeenCalledTimes(completedStops)
+    expect(phase.stopped.setValueAtTime).toHaveBeenCalledWith(1, 4)
   })
 
   it('configures driven colored noise worklets without replacing simple noise', () => {

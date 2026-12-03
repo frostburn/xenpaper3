@@ -21,6 +21,7 @@ export type ParametricNote = {
 type ParametricNoteHandle = ParametricNote & {
   id: number
 }
+
 type TransportEvent = {
   id: number
   callback: () => void
@@ -38,6 +39,17 @@ export type TransportOptions = {
 const validateTimingOption = (value: number, name: string, minimum: number): void => {
   if (!Number.isFinite(value) || value < minimum)
     throw new RangeError(`${name} must be finite and at least ${minimum}`)
+}
+
+function firstNoteAtOrAfter(notes: readonly ParametricNoteHandle[], position: number): number {
+  let low = 0
+  let high = notes.length
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (notes[middle]!.when < position) low = middle + 1
+    else high = middle
+  }
+  return low
 }
 
 /** Look-ahead event scheduler whose public position follows the audible context clock. */
@@ -59,6 +71,7 @@ export class Transport extends EventTarget {
   private loopEndPos = 0
   private readonly parametricEventsById = new Map<number, ParametricEvent>()
   private readonly parametricNotesById = new Map<number, ParametricNoteHandle>()
+  private notesByTime?: readonly ParametricNoteHandle[]
   private readonly eventsById = new Map<number, TransportEvent>()
   private nextEventId = 1
   private useSetTimeoutFallback: boolean
@@ -246,11 +259,16 @@ export class Transport extends EventTarget {
       }
     }
 
-    const notes = Array.from(this.parametricNotesById.values())
-      .filter((event) => event.when >= startPos && event.when < endPos)
-      .sort((left, right) => left.when - right.when || left.id - right.id)
-    for (const event of notes) {
+    // Keep a stable snapshot during callbacks. Edits invalidate the index for the next range.
+    this.notesByTime ??= Array.from(this.parametricNotesById.values()).sort(
+      (left, right) => left.when - right.when || left.id - right.id,
+    )
+    const notes = this.notesByTime
+    for (let index = firstNoteAtOrAfter(notes, startPos); index < notes.length; index++) {
+      const event = notes[index]!
+      if (event.when >= endPos) break
       if (!this.isCurrentRun(runId)) return
+      if (!this.parametricNotesById.has(event.id)) continue
       const noteOff = event.noteOn(
         (event.when - startPos + startTime + this._lookAhead) / this.context.sampleRate,
       )
@@ -313,13 +331,14 @@ export class Transport extends EventTarget {
 
   clear(id: number) {
     this.parametricEventsById.delete(id)
-    this.parametricNotesById.delete(id)
+    if (this.parametricNotesById.delete(id)) this.notesByTime = undefined
     this.eventsById.delete(id)
   }
 
   clearAll() {
     this.parametricEventsById.clear()
     this.parametricNotesById.clear()
+    this.notesByTime = undefined
     this.eventsById.clear()
   }
 
@@ -346,6 +365,7 @@ export class Transport extends EventTarget {
       when: position,
       duration: round(note.duration * this.context.sampleRate),
     })
+    this.notesByTime = undefined
     return id
   }
 
