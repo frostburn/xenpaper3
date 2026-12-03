@@ -146,6 +146,10 @@ phase.start(start)
 noise.start(start)
 ```
 
+Utility sources schedule their start and stop on the audio clock, including during
+offline WAV rendering. Calling `stop()` again before the source ends replaces its
+scheduled stop time.
+
 Comparisons involving an audio signal (`<`, `>`, `<=`, `>=`, `==`, and `!=`)
 produce a signal whose samples are `0` or `1`. The `%` operator also works at
 audio rate and, for both signals and scalars, follows Python's modulo convention

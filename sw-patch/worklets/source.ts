@@ -37,18 +37,42 @@ class SwPatchWorkletProcessor extends AudioWorkletProcessor {
   constructor() {
     super()
     this.stopped = false
+    this.inputChannels = []
+    this.values = []
     this.port.onmessage = ({ data }) => { if (data === 'stop') this.stopped = true }
   }
   process(inputs, outputs) {
     if (this.stopped) return false
     const output = outputs[0] || []
+    const sources = this.inputChannels
+    const values = this.values
+    values.length = inputs.length
     for (let channel = 0; channel < output.length; channel++) {
-      for (let sample = 0; sample < output[channel].length; sample++) {
-        const values = inputs.map(input => {
-          const source = input[channel] || input[0]
-          return source ? source[sample] : 0
-        })
-        output[channel][sample] = this.transform(...values)
+      const target = output[channel]
+      for (let input = 0; input < inputs.length; input++) {
+        sources[input] = inputs[input][channel] || inputs[input][0]
+      }
+      // Avoid packing arguments for every sample of the common unary and binary operators.
+      if (inputs.length === 1) {
+        const source = sources[0]
+        for (let sample = 0; sample < target.length; sample++) {
+          target[sample] = this.transform(source?.[sample] ?? 0)
+        }
+        continue
+      }
+      if (inputs.length === 2) {
+        const left = sources[0]
+        const right = sources[1]
+        for (let sample = 0; sample < target.length; sample++) {
+          target[sample] = this.transform(left?.[sample] ?? 0, right?.[sample] ?? 0)
+        }
+        continue
+      }
+      for (let sample = 0; sample < target.length; sample++) {
+        for (let input = 0; input < inputs.length; input++) {
+          values[input] = sources[input]?.[sample] ?? 0
+        }
+        target[sample] = this.transform(...values)
       }
     }
     return true
@@ -87,55 +111,62 @@ registerProcessor('sw-patch-greater-than-or-equal', SwPatchGreaterThanOrEqualPro
 registerProcessor('sw-patch-equal', SwPatchEqualProcessor)
 registerProcessor('sw-patch-not-equal', SwPatchNotEqualProcessor)
 registerProcessor('sw-patch-where', SwPatchWhereProcessor)
-${UNARY_MATH_FUNCTIONS.map(
-  (name) => `
-class SwPatchMath${name}Processor extends SwPatchWorkletProcessor {
-  transform(value) { return Math.${name}(value) }
+for (const name of ${JSON.stringify([...UNARY_MATH_FUNCTIONS, ...MULTI_MATH_FUNCTIONS])}) {
+  class MathProcessor extends SwPatchWorkletProcessor {}
+  MathProcessor.prototype.transform = Math[name]
+  registerProcessor('sw-patch-' + name, MathProcessor)
 }
-registerProcessor('sw-patch-${name}', SwPatchMath${name}Processor)`,
-).join('')}
-${MULTI_MATH_FUNCTIONS.map(
-  (name) => `
-class SwPatchMath${name}Processor extends SwPatchWorkletProcessor {
-  transform(...values) { return Math.${name}(...values) }
-}
-registerProcessor('sw-patch-${name}', SwPatchMath${name}Processor)`,
-).join('')}
 class SwPatchScheduledSourceProcessor extends AudioWorkletProcessor {
+  static get parameterDescriptors() {
+    return [
+      { name: 'startTime', defaultValue: -1 },
+      { name: 'stopped', defaultValue: 0 },
+    ]
+  }
   constructor() {
     super()
-    this.startedAt = Infinity
-    this.stoppedAt = Infinity
     this.ended = false
-    this.port.onmessage = ({ data }) => {
-      if (data.type === 'start') this.startedAt = data.when
-      if (data.type === 'stop') this.stoppedAt = data.when
-    }
   }
   valueAt() { return 0 }
   process(_inputs, outputs, parameters) {
-    if (currentTime >= this.stoppedAt) {
-      if (!this.ended) {
-        this.ended = true
-        this.port.postMessage('ended')
+    if (this.ended) return false
+    const { startTime, stopped } = parameters
+    // Web Audio clears the output buffers before each call. Only render active frames.
+    const first = startTime.length === 1
+      ? (startTime[0] >= 0 ? 0 : -1)
+      : startTime.findIndex(time => time >= 0)
+    const stop = stopped.indexOf(1)
+    if (first >= 0) {
+      for (const channel of outputs[0]) {
+        const end = stop < 0 ? channel.length : stop
+        for (let sample = first; sample < end; sample++) {
+          channel[sample] = this.valueAt(currentTime + sample / sampleRate, sample, parameters)
+        }
       }
-      return false
     }
-    const output = outputs[0] || []
-    for (const channel of output) for (let sample = 0; sample < channel.length; sample++) {
-      const time = currentTime + sample / sampleRate
-      channel[sample] = time >= this.startedAt && time < this.stoppedAt
-        ? this.valueAt(time, sample, parameters) : 0
-    }
-    return true
+    if (stop < 0) return true
+    this.ended = true
+    this.port.postMessage('ended')
+    return false
   }
 }
 class SwPatchTimeProcessor extends SwPatchScheduledSourceProcessor {
-  valueAt(time) { return time - this.startedAt }
+  static get parameterDescriptors() {
+    return [
+      ...super.parameterDescriptors,
+      { name: 'startTimeRemainder', defaultValue: 0, automationRate: 'k-rate' },
+    ]
+  }
+  valueAt(time, sample, parameters) {
+    const starts = parameters.startTime
+    const start = (starts.length === 1 ? starts[0] : starts[sample]) + parameters.startTimeRemainder[0]
+    return Math.max(0, time - start)
+  }
 }
 class SwPatchPhaserProcessor extends SwPatchScheduledSourceProcessor {
   static get parameterDescriptors() {
     return [
+      ...super.parameterDescriptors,
       { name: 'frequency', defaultValue: 440 },
       { name: 'detune', defaultValue: 0 },
     ]
@@ -153,46 +184,41 @@ class SwPatchPhaserProcessor extends SwPatchScheduledSourceProcessor {
 class SwPatchSoftOscillatorProcessor extends SwPatchPhaserProcessor {
   static get parameterDescriptors() {
     return [
-      { name: 'frequency', defaultValue: 440 },
-      { name: 'detune', defaultValue: 0 },
+      ...super.parameterDescriptors,
       { name: 'bite', defaultValue: 0.5 },
     ]
   }
-  phaseAndBite(sample, parameters) {
-    super.valueAt(0, sample, parameters)
+  valueAt(time, sample, parameters) {
+    super.valueAt(time, sample, parameters)
     const rawBite = parameters.bite.length === 1 ? parameters.bite[0] : parameters.bite[sample]
     // Keep inverse-trigonometric inputs and the square transform away from
     // their singular limits. Individual shapes apply their own bite mapping.
     const bite = Math.min(1 - 1e-6, Math.max(1e-6, rawBite))
-    return [bite, 2 * Math.PI * this.phase]
+    return this.waveform(bite, 2 * Math.PI * this.phase)
   }
 }
 class SwPatchSoftTriangleProcessor extends SwPatchSoftOscillatorProcessor {
-  valueAt(_time, sample, parameters) {
-    const [rawBite, angle] = this.phaseAndBite(sample, parameters)
+  waveform(rawBite, angle) {
     const bite = rawBite ** 0.4
     const sine = Math.sin(angle)
     return Math.asin(bite * sine) / Math.asin(bite)
   }
 }
 class SwPatchSoftSawtoothProcessor extends SwPatchSoftOscillatorProcessor {
-  valueAt(_time, sample, parameters) {
-    const [bite, angle] = this.phaseAndBite(sample, parameters)
+  waveform(bite, angle) {
     const sine = Math.sin(angle)
     const cosine = Math.cos(angle)
     return Math.atan(bite * sine / (1 + bite * cosine)) / Math.asin(bite)
   }
 }
 class SwPatchSoftSquareProcessor extends SwPatchSoftOscillatorProcessor {
-  valueAt(_time, sample, parameters) {
-    const [bite, angle] = this.phaseAndBite(sample, parameters)
+  waveform(bite, angle) {
     const shapedBite = 2 * bite / (1 - bite ** 2)
     return Math.atan(shapedBite * Math.sin(angle)) / (2 * Math.atan(bite))
   }
 }
 class SwPatchSoftParabolicProcessor extends SwPatchSoftOscillatorProcessor {
-  valueAt(_time, sample, parameters) {
-    const [rawBite, angle] = this.phaseAndBite(sample, parameters)
+  waveform(rawBite, angle) {
     const bite = rawBite ** 0.4
     const cosine = Math.cos(angle)
     const shapedCosine = Math.asin(bite * cosine)
@@ -206,6 +232,7 @@ class SwPatchNoiseProcessor extends SwPatchScheduledSourceProcessor {
 class SwPatchDrivenNoiseProcessor extends SwPatchScheduledSourceProcessor {
   static get parameterDescriptors() {
     return [
+      ...super.parameterDescriptors,
       { name: 'frequency', defaultValue: 440, minValue: 0 },
       { name: 'detune', defaultValue: 0 },
     ]
@@ -225,12 +252,13 @@ class SwPatchDrivenNoiseProcessor extends SwPatchScheduledSourceProcessor {
     this.brown = 0
     this.pinkOctaves = new Float64Array(15)
     this.pinkIndex = 0
-    this.pinkChunk = []
+    this.pinkChunk = null
+    this.pinkOffset = 0
     this.nextValue = this.coloredSample()
   }
   whiteSample() { return Math.random() * 2 - 1 }
   refillPinkChunk() {
-    const chunk = new Float64Array(128)
+    const chunk = this.pinkChunk ??= new Float64Array(128)
     for (let sample = 0; sample < chunk.length; sample++) {
       this.pinkIndex = (this.pinkIndex + 1) >>> 0
       let octave = 0
@@ -251,11 +279,14 @@ class SwPatchDrivenNoiseProcessor extends SwPatchScheduledSourceProcessor {
     mean /= chunk.length
     let peak = 0
     for (const value of chunk) peak = Math.max(peak, Math.abs(value - mean))
-    this.pinkChunk = Array.from(chunk, value => peak === 0 ? 0 : (value - mean) / peak)
+    for (let sample = 0; sample < chunk.length; sample++) {
+      chunk[sample] = peak === 0 ? 0 : (chunk[sample] - mean) / peak
+    }
+    this.pinkOffset = 0
   }
   pinkSample() {
-    if (this.pinkChunk.length === 0) this.refillPinkChunk()
-    return this.pinkChunk.shift()
+    if (!this.pinkChunk || this.pinkOffset === this.pinkChunk.length) this.refillPinkChunk()
+    return this.pinkChunk[this.pinkOffset++]
   }
   coloredSample() {
     const white = this.whiteSample()
