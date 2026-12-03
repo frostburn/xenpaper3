@@ -96,6 +96,21 @@ describe('Sample-accurate look-ahead transport', () => {
     expect(calls[0]).toBeCloseTo(transport.lookAhead)
   })
 
+  it('starts on an explicit audio-clock beat without another look-ahead delay', () => {
+    const context = new MockAudioContext()
+    context.currentTime = 0.4
+    const transport = new Transport(context as unknown as AudioContext)
+    const hit = vi.fn<(time: number) => void>()
+    transport.scheduleParametric(hit, 3)
+    transport.start(3, 0.5)
+
+    expect(hit).toHaveBeenCalledWith(0.5)
+    expect(transport.contextTimeAt(3.2)).toBe(0.7)
+    expect(transport.position).toBe(3)
+    context.currentTime = 0.7
+    expect(transport.position).toBe(3.2)
+  })
+
   it('reports the audible clock position rather than the scheduling horizon', () => {
     const context = new MockAudioContext()
     const transport = new Transport(context as unknown as AudioContext)

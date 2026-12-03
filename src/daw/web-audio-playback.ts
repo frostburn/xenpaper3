@@ -76,6 +76,7 @@ export class WebAudioPlaybackSession {
   readonly transport: Transport
 
   private readonly output: GainNode
+  private readonly outputGain: number
   private readonly patchFactory: PatchFactory
   private readonly effectFactory: PatchFactory
   private readonly drumkitFactory: DrumkitFactory
@@ -119,7 +120,8 @@ export class WebAudioPlaybackSession {
     this.resolvePatchSource = options.resolvePatchSource ?? defaultPatchSource
     this.nativePatchNoise = options.nativePatchNoise ?? false
     this.onEnded = options.onEnded
-    this.output = new GainNode(context, { gain: options.outputGain ?? DEFAULT_OUTPUT_GAIN })
+    this.outputGain = options.outputGain ?? DEFAULT_OUTPUT_GAIN
+    this.output = new GainNode(context, { gain: this.outputGain })
     this.output.connect(options.output ?? context.destination)
     let effectTailDuration = 0
     for (const effect of plan.effects ?? []) {
@@ -178,10 +180,10 @@ export class WebAudioPlaybackSession {
     return this.transport.position
   }
 
-  start(): void {
+  start(audibleTime?: number): void {
     if (this.state !== 'ready') throw new Error('A Web Audio playback session is one-shot')
     try {
-      const contextStart = this.context.currentTime
+      const contextStart = audibleTime ?? this.context.currentTime
       for (const { signal, values, automation } of this.effectAutomations) {
         let previous = automation?.initialValue ?? signal.offset.value
         for (const { when, value } of values) {
@@ -195,15 +197,39 @@ export class WebAudioPlaybackSession {
         }
         if (automation) applyPitchAutomation(signal.offset, automation, contextStart, 0)
       }
-      this.schedulePlan()
+      this.schedulePlan(contextStart)
       this.state = 'playing'
       this.transport.addEventListener('ended', this.handleTransportEnded, { once: true })
       this.transport.endTime = this.plan.endTime
-      this.transport.start(this.plan.startTime)
+      this.transport.start(this.plan.startTime, audibleTime)
     } catch (error) {
       this.stop()
       throw error
     }
+  }
+
+  fadeIn(time: number, duration: number): void {
+    this.output.gain.setValueAtTime(0, this.context.currentTime)
+    this.output.gain.setValueAtTime(0, time)
+    this.output.gain.linearRampToValueAtTime(this.outputGain, time + duration)
+  }
+
+  fadeOut(time: number, duration: number): void {
+    this.output.gain.setValueAtTime(this.outputGain, time)
+    this.output.gain.linearRampToValueAtTime(0, time + duration)
+  }
+
+  cancelFadeOut(time: number, duration: number): void {
+    const now = this.context.currentTime
+    const gain = this.output.gain
+    if (now <= time) {
+      gain.cancelScheduledValues(time)
+      return
+    }
+    const progress = Math.min(1, (now - time) / duration)
+    gain.cancelScheduledValues(time)
+    gain.setValueAtTime(this.outputGain * (1 - progress), now)
+    gain.linearRampToValueAtTime(this.outputGain, now + duration)
   }
 
   stop(): void {
@@ -221,7 +247,7 @@ export class WebAudioPlaybackSession {
     this.stop()
   }
 
-  private schedulePlan(): void {
+  private schedulePlan(contextStart: number): void {
     for (const lane of this.plan.lanes) {
       const destination = lane.effectBusId
         ? (this.effectInputs.get(lane.effectBusId) ?? this.output)
@@ -325,7 +351,7 @@ export class WebAudioPlaybackSession {
       if (lane.instrument.patchPreset === 'unison') {
         spread = this.context.createConstantSource()
         this.effectSignals.push(spread)
-        const start = this.context.currentTime
+        const start = contextStart
         const automation = lane.spread ?? { initialValue: 20, curves: [], changes: [] }
         applySpreadAutomation(spread.offset, automation, start, this.plan.startTime)
         spread.start(start)

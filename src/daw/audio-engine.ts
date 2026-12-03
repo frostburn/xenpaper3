@@ -1,4 +1,5 @@
 import type { DawProject } from './project'
+import { Fraction } from 'xen-dev-utils/fraction'
 import audioBufferToWav from 'audiobuffer-to-wav'
 import { createPlaybackPlan, type PlaybackPlan, type PlaybackPlanOptions } from './playback-plan'
 import { parseProjectScoreNotes, type PitchGlideSegment, type ScheduledLaneNote } from './score'
@@ -137,21 +138,21 @@ export const WAV_MIME_TYPE = 'audio/wav'
 export const DEFAULT_RENDER_SAMPLE_RATE = 48_000
 export const RENDER_CHANNEL_COUNT = 2
 
+const EDIT_SCHEDULE_LEAD = 0.025
+const EDIT_FADE = 0.005
+
 const compilePlayback = (
   compiler: ScoreWorkerClient,
-  project: DawProject,
+  project: string,
   fromBeat: number,
   options: PlaybackPlanOptions,
 ) =>
   new Promise<PlaybackPlan | undefined>((resolve, reject) => {
-    compiler.run(
-      { kind: 'playback', project: JSON.stringify(project), fromBeat, options },
-      (reply) => {
-        if (reply.kind === 'playback') resolve(readPlaybackSnapshot(reply.result))
-        else if (reply.kind === 'error') reject(new Error(reply.message))
-        else resolve(undefined)
-      },
-    )
+    compiler.run({ kind: 'playback', project, fromBeat, options }, (reply) => {
+      if (reply.kind === 'playback') resolve(readPlaybackSnapshot(reply.result))
+      else if (reply.kind === 'error') reject(new Error(reply.message))
+      else resolve(undefined)
+    })
   })
 
 /** Render a complete project, plus an optional effect/release tail, into a WAV file. */
@@ -171,7 +172,7 @@ export const renderProjectToWavBlob = async (
   else {
     const compiler = new ScoreWorkerClient()
     try {
-      plan = await compilePlayback(compiler, project, 0, options)
+      plan = await compilePlayback(compiler, JSON.stringify(project), 0, options)
     } finally {
       compiler.dispose()
     }
@@ -211,6 +212,13 @@ export class DawAudioEngine extends EventTarget {
   private readonly ownsContext: boolean
   private session: WebAudioPlaybackSession | undefined
   private activePlan: PlaybackPlan | undefined
+  private pendingEdit?: {
+    time: number
+    incoming?: WebAudioPlaybackSession
+    outgoingEnded: boolean
+    apply: () => void
+    cancel: () => void
+  }
   private readonly compiler = new ScoreWorkerClient()
   private disposed = false
   private playRequestId = 0
@@ -237,12 +245,12 @@ export class DawAudioEngine extends EventTarget {
     const requestId = ++this.playRequestId
     // Invalidate pending preparation before compiling, while delaying stop() so invalid
     // edits still do not tear down a currently audible session.
-    this.compiler.cancel()
+    this.clearPendingWork()
     const plan =
       prepared ??
       (typeof Worker === 'undefined'
         ? createPlaybackPlan(project, fromBeat, options)
-        : await compilePlayback(this.compiler, project, fromBeat, options))
+        : await compilePlayback(this.compiler, JSON.stringify(project), fromBeat, options))
     if (!plan || requestId !== this.playRequestId) return
     const { sampledDrumkits, sampledInstruments } = await prepareSamples(this.context, plan)
     let samplesTransferred = false
@@ -254,17 +262,7 @@ export class DawAudioEngine extends EventTarget {
       if (requestId !== this.playRequestId) return
       this.stop()
 
-      const session = new WebAudioPlaybackSession(this.context, plan, {
-        sampledDrumkits,
-        sampledInstruments,
-        output: this.analyser ?? undefined,
-        onEnded: () => {
-          if (this.session !== session) return
-          this.session = undefined
-          this.activePlan = undefined
-          this.dispatchEvent(new Event('ended'))
-        },
-      })
+      const session = this.createSession(plan, { sampledDrumkits, sampledInstruments })
       // A constructed session owns its sample players and releases them on stop/dispose.
       samplesTransferred = true
       this.session = session
@@ -286,18 +284,178 @@ export class DawAudioEngine extends EventTarget {
     }
   }
 
+  /** Prepare a replacement while the active score plays and switch on the audio clock. */
+  async applyAtNextBeat(
+    project: DawProject,
+    options: PlaybackPlanOptions,
+  ): Promise<PlaybackPlan | undefined> {
+    this.cancelPendingPlay()
+    const requestId = this.playRequestId
+    const outgoing = this.session
+    const active = this.activePlan
+    if (!outgoing || !active) return
+    const snapshot = JSON.stringify(project)
+    const isCurrent = () => this.playRequestId === requestId && this.session === outgoing
+    let lead = EDIT_SCHEDULE_LEAD
+    let samples: Awaited<ReturnType<typeof prepareSamples>> | undefined
+    try {
+      while (isCurrent()) {
+        const now = this.context.currentTime
+        const position = outgoing.positionTime
+        const positionTime = outgoing.transport.contextTimeAt(position)
+        const beat = Math.max(
+          Math.floor(active.tempoMap.secondsToBeat(position)) + 1,
+          Math.ceil(active.tempoMap.secondsToBeat(position + now + lead - positionTime)),
+        )
+        if (beat > Math.ceil(active.endBeat)) return
+        const time = outgoing.transport.contextTimeAt(active.tempoMap.beatToSeconds(beat))
+        const plan =
+          typeof Worker === 'undefined'
+            ? createPlaybackPlan(
+                JSON.parse(snapshot, Fraction.reviver) as DawProject,
+                beat,
+                options,
+              )
+            : await compilePlayback(this.compiler, snapshot, beat, options)
+        if (!plan || !isCurrent()) return
+        samples ??= await prepareSamples(this.context, plan)
+        if (!isCurrent()) return
+        if (planUsesPatches(plan)) await registerMathWorklets(this.context)
+        if (!isCurrent()) return
+        if (time < this.context.currentTime + EDIT_SCHEDULE_LEAD) {
+          // Use the time the previous attempt needed when looking for the next usable beat.
+          lead = this.context.currentTime - now + EDIT_SCHEDULE_LEAD
+          continue
+        }
+
+        const incoming = plan.endBeat > beat ? this.createSession(plan, samples) : undefined
+        if (incoming) {
+          // A constructed session owns the prepared sample players.
+          samples = undefined
+          try {
+            incoming.fadeIn(time, EDIT_FADE)
+            incoming.start(time)
+          } catch (error) {
+            incoming.dispose()
+            throw error
+          }
+        }
+        return await this.scheduleEdit(outgoing, incoming, plan, time)
+      }
+    } finally {
+      if (samples) disposeSamples(samples.sampledDrumkits, samples.sampledInstruments)
+    }
+  }
+
+  private createSession(
+    plan: PlaybackPlan,
+    samples: Awaited<ReturnType<typeof prepareSamples>>,
+  ): WebAudioPlaybackSession {
+    const session = new WebAudioPlaybackSession(this.context, plan, {
+      ...samples,
+      output: this.analyser ?? undefined,
+      onEnded: () => {
+        const edit = this.pendingEdit
+        if (edit && (this.session === session || edit.incoming === session)) {
+          if (this.context.currentTime >= edit.time) edit.apply()
+          else if (this.session === session) {
+            // A short final note can finish before the already queued beat.
+            edit.outgoingEnded = true
+            return
+          }
+        }
+        if (this.session === session) this.finishPlayback()
+      },
+    })
+    return session
+  }
+
+  private scheduleEdit(
+    outgoing: WebAudioPlaybackSession,
+    incoming: WebAudioPlaybackSession | undefined,
+    plan: PlaybackPlan,
+    time: number,
+  ): Promise<PlaybackPlan | undefined> {
+    return new Promise((resolve, reject) => {
+      try {
+        const tick = this.context.createConstantSource()
+        const apply = () => {
+          if (this.pendingEdit?.apply !== apply) return
+          this.pendingEdit = undefined
+          tick.removeEventListener('ended', apply)
+          this.session = incoming
+          this.activePlan = incoming ? plan : undefined
+          outgoing.stop()
+          if (!incoming) this.finishPlayback()
+          resolve(this.activePlan)
+        }
+        const cancel = () => {
+          const ended = this.pendingEdit?.outgoingEnded
+          this.pendingEdit = undefined
+          tick.removeEventListener('ended', apply)
+          tick.stop()
+          if (!ended) outgoing.cancelFadeOut(time - EDIT_FADE, EDIT_FADE)
+          incoming?.dispose()
+          if (ended) this.finishPlayback()
+          resolve(undefined)
+        }
+        tick.addEventListener('ended', apply, { once: true })
+        tick.start()
+        tick.stop(time)
+        outgoing.fadeOut(time - EDIT_FADE, EDIT_FADE)
+        this.pendingEdit = { time, incoming, outgoingEnded: false, apply, cancel }
+      } catch (error) {
+        outgoing.cancelFadeOut(time - EDIT_FADE, EDIT_FADE)
+        incoming?.dispose()
+        reject(error)
+      }
+    })
+  }
+
+  private settlePendingEdit(): void {
+    const edit = this.pendingEdit
+    if (edit && this.context.currentTime >= edit.time) edit.apply()
+  }
+
+  private finishPlayback(): void {
+    this.pendingEdit?.cancel()
+    this.session = undefined
+    this.activePlan = undefined
+    this.dispatchEvent(new Event('ended'))
+  }
+
   get positionBeats(): number {
+    this.settlePendingEdit()
     if (!this.session || !this.activePlan) return 0
-    return this.activePlan.tempoMap.secondsToBeat(this.session.positionTime)
+    const position = this.pendingEdit
+      ? Math.max(
+          this.session.positionTime,
+          this.context.currentTime - this.session.transport.contextTimeAt(0),
+        )
+      : this.session.positionTime
+    return this.activePlan.tempoMap.secondsToBeat(position)
   }
 
   get playbackPlan(): PlaybackPlan | undefined {
+    this.settlePendingEdit()
     return this.activePlan
   }
 
-  stop(): void {
+  cancelPendingPlay(): void {
     this.playRequestId += 1
+    this.clearPendingWork()
+  }
+
+  private clearPendingWork(): void {
     this.compiler.cancel()
+    const edit = this.pendingEdit
+    if (!edit) return
+    if (this.context.currentTime >= edit.time) edit.apply()
+    else edit.cancel()
+  }
+
+  stop(): void {
+    this.cancelPendingPlay()
     const session = this.session
     this.session = undefined
     this.activePlan = undefined

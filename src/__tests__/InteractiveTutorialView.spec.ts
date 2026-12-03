@@ -33,6 +33,7 @@ vi.mock('../daw/audio-engine', () => ({
   DawAudioEngine: class extends EventTarget {
     context = { state: 'suspended', resume: audio.resume }
     play = audio.play
+    cancelPendingPlay = vi.fn<() => void>()
     stop = audio.stop
     dispose = audio.dispose
     get positionBeats() {
