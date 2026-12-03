@@ -441,6 +441,15 @@ export function dbtoa(value: unknown): number {
 const registeredMathWorklets = new WeakMap<object, Promise<void>>()
 const nativeNoiseBuffers = new WeakMap<object, AudioBuffer>()
 
+function replaceSourceEvent(parameter: AudioParam, time: number, value: number): void {
+  if (time !== Infinity && (!Number.isFinite(time) || !Number.isFinite(value))) {
+    throw new RangeError('Invalid utility source timestamp')
+  }
+  parameter.cancelScheduledValues(0)
+  // An infinite timestamp cancels an earlier transition indefinitely.
+  if (time !== Infinity) parameter.setValueAtTime(value, Math.max(0, time))
+}
+
 /** Registers the inline processors used by SW Patch signal arithmetic. */
 export function registerMathWorklets(context: BaseAudioContext): Promise<void> {
   const key = context as object
@@ -716,15 +725,25 @@ export class PatchRuntime {
     if (frequency && options.frequency !== undefined) frequency.value = Number(options.frequency)
     if (detune && options.detune !== undefined) detune.value = Number(options.detune)
     if (bite && options.bite !== undefined) bite.value = Number(options.bite)
+    // The audio clock must own these transitions. Offline rendering can finish before
+    // an AudioWorklet's MessagePort delivers even its first start or stop command.
+    const startTime = node.parameters.get('startTime')!
+    const stopped = node.parameters.get('stopped')!
+    const startTimeRemainder = node.parameters.get('startTimeRemainder')
+    const start = (when = this.context.currentTime) => {
+      const time = Number(when)
+      const high = Math.max(0, Math.fround(time))
+      // AudioParams carry float32 values. Keep TimeNode's elapsed time precise even
+      // when the context clock has been running for hours.
+      replaceSourceEvent(startTime, time, high)
+      if (startTimeRemainder && Number.isFinite(time)) startTimeRemainder.value = time - high
+    }
+    const stop = (when = this.context.currentTime) => {
+      replaceSourceEvent(stopped, Number(when), 1)
+    }
     Object.defineProperties(node, {
-      start: {
-        value: (when = this.context.currentTime) =>
-          node.port.postMessage({ type: 'start', when: Number(when) }),
-      },
-      stop: {
-        value: (when = this.context.currentTime) =>
-          node.port.postMessage({ type: 'stop', when: Number(when) }),
-      },
+      start: { value: start },
+      stop: { value: stop },
       ...(frequency ? { frequency: { value: frequency } } : {}),
       ...(detune ? { detune: { value: detune } } : {}),
       ...(bite ? { bite: { value: bite } } : {}),
@@ -737,7 +756,7 @@ export class PatchRuntime {
     }
     cleanup = this.registerCleanup(() => {
       node.port.onmessage = null
-      node.port.postMessage({ type: 'stop', when: this.context.currentTime })
+      stop()
     })
     return node
   }

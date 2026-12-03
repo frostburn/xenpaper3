@@ -36,6 +36,10 @@ transport.scheduleParametricNote({
 })
 ```
 
+The transport calls `noteOn` in score order, breaking ties by registration order. A callback can
+call `clear(id)` or `clearAll()` to cancel notes whose `noteOn` has yet to run, including other
+notes in the same interval. A started note still receives its matching release.
+
 ## Sampled drumkits
 
 `loadSampledDrumkit` loads a Strudel-compatible `samples.json`, resolves its optional `_base`, and

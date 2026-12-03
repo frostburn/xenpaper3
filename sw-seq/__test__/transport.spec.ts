@@ -83,6 +83,62 @@ describe('Sample-accurate look-ahead transport', () => {
     expect(later).not.toHaveBeenCalled()
   })
 
+  it.each(['clear', 'clearAll'] as const)(
+    'honors %s from a note in the same interval',
+    (method) => {
+      const transport = createTransport()
+      const off = vi.fn<(end: number) => number>((end) => end)
+      const later = vi.fn<(time: number) => typeof off>(() => off)
+      transport.scheduleParametricNote({
+        when: 0,
+        duration: 1,
+        noteOn: () => {
+          if (method === 'clear') transport.clear(laterId)
+          else transport.clearAll()
+          return off
+        },
+      })
+      const laterId = transport.scheduleParametricNote({ noteOn: later, when: 0, duration: 1 })
+
+      transport.start()
+
+      expect(later).not.toHaveBeenCalled()
+      expect(off).toHaveBeenCalledExactlyOnceWith(1.2)
+    },
+  )
+
+  it('picks up note edits on the next scheduling interval and loop pass', () => {
+    const transport = createTransport()
+    transport.loop = true
+    transport.loopStart = 0
+    transport.loopEnd = 0.3
+    const heard = vi.fn<(name: string, time: number) => void>()
+    const add = (name: string, when: number) =>
+      transport.scheduleParametricNote({
+        when,
+        duration: 0,
+        noteOn: (time) => {
+          heard(name, time)
+          return (end) => end
+        },
+      })
+    const removed = add('removed', 0.2)
+    add('first', 0)
+    transport.start()
+    transport.clear(removed)
+    add('boundary', 0.1)
+    add('second', 0)
+    tick(transport, 4)
+
+    expect(heard.mock.calls).toEqual([
+      ['first', 0.2],
+      ['boundary', 0.3],
+      ['first', 0.5],
+      ['second', 0.5],
+      ['boundary', 0.6],
+    ])
+  })
+
   it('can schedule and fire a single event', () => {
     const calls: number[] = []
     const transport = createTransport()
