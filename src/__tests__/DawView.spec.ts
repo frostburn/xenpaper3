@@ -1329,6 +1329,23 @@ describe('DawView', () => {
     expect(style).toContain('--grid-offset: -32px')
   })
 
+  it('renders measure lines and opens lane source after scrolling at an uneven zoom', async () => {
+    const wrapper = mount(DawView)
+    await wrapper.get('[aria-label="Timeline zoom"]').setValue('63')
+    const scroll = wrapper.get<HTMLElement>('[aria-label="Timeline scroll"]')
+    scroll.element.scrollLeft = 43
+    await scroll.trigger('scroll')
+
+    expect(wrapper.get('[aria-label="Instrument piano roll"]').attributes('style')).toContain(
+      '--grid-offset: -43px',
+    )
+    expect(wrapper.get('.measure-barline').attributes('style')).toBe('left: 209px;')
+
+    await wrapper.get('[aria-label="Edit sound and source for Instrument 1"]').trigger('click')
+    expect(wrapper.find('textarea[aria-label="Instrument lane source"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
   it('uses a native project-aware scrollbar and clamps it when zooming out', async () => {
     const wrapper = mount(DawView)
     const zoom = wrapper.get('[aria-label="Timeline zoom"]')
