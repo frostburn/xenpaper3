@@ -1,5 +1,4 @@
 import { evaluateTimeline, gridMeasureBoundaries, parse } from 'xenpaper-lang'
-import { Fraction } from 'xen-dev-utils/fraction'
 import type { DawProject, TempoChange, TimeSignatureChange } from './project'
 
 const DEFAULT_BPM = 120
@@ -167,23 +166,24 @@ export const visibleMeasureBoundaries = (
   lastBeat: number,
   pixelsPerBeat: number,
 ): number[] => {
-  const first = new Fraction(firstBeat)
-  const last = new Fraction(lastBeat)
   const result = new Set<number>()
   changes.forEach((change, index) => {
-    const next = changes[index + 1]?.beat
-    const end = next && next.compare(last) < 0 ? next : last
-    if (end.compare(first) < 0 || change.beat.compare(end) > 0) return
-    const bar = new Fraction(change.numerator * 4, change.denominator)
-    if (bar.compare(0) <= 0) return
-    const stride = Math.max(1, Math.ceil(4 / (bar.valueOf() * pixelsPerBeat)))
-    const step = bar.mul(stride)
-    const start =
-      first.compare(change.beat) > 0
-        ? change.beat.add(step.mul(first.sub(change.beat).div(step).ceil()))
-        : change.beat
-    for (let cursor = start; cursor.compare(end) <= 0; cursor = cursor.add(step))
-      result.add(cursor.valueOf())
+    const origin = change.beat.valueOf()
+    const end = Math.min(changes[index + 1]?.beat.valueOf() ?? lastBeat, lastBeat)
+    if (end < firstBeat || origin > end) return
+    const bar = (change.numerator * 4) / change.denominator
+    if (bar <= 0) return
+    const stride = Math.max(1, Math.ceil(4 / (bar * pixelsPerBeat)))
+    const step = bar * stride
+
+    // Viewport edges come from pixel coordinates and can exceed Fraction's limits.
+    // Round the index range outward and clip the projected lines to the viewport.
+    const firstIndex = Math.max(0, Math.floor((firstBeat - origin) / step))
+    const lastIndex = Math.ceil((end - origin) / step)
+    for (let offset = 0; offset <= lastIndex - firstIndex; offset++) {
+      const position = origin + (firstIndex + offset) * step
+      if (position >= firstBeat && position <= end) result.add(position)
+    }
   })
   return [...result]
 }
