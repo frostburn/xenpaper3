@@ -9,10 +9,6 @@ import { deferred } from './deferred'
 const controls = vi.hoisted(() => ({
   resume: vi.fn<() => Promise<void>>(),
   play: vi.fn<(_project: unknown, _fromBeat?: number) => Promise<void>>(),
-  applyClipEdits:
-    vi.fn<
-      (edits: readonly { source: string }[]) => Promise<PlaybackPlan | undefined> | undefined
-    >(),
   plan: undefined as PlaybackPlan | undefined,
 }))
 
@@ -21,8 +17,6 @@ vi.mock('../daw/audio-engine', () => ({
     context = { state: 'suspended', resume: controls.resume }
     analyser = null
     play = controls.play
-    applyClipEdits = controls.applyClipEdits
-    cancelPendingPlay = () => {}
     stop = vi.fn<() => void>()
     dispose = vi.fn<() => void>()
     positionBeats = 0
@@ -36,7 +30,6 @@ afterEach(() => {
   vi.unstubAllGlobals()
   controls.resume.mockReset()
   controls.play.mockReset()
-  controls.applyClipEdits.mockReset()
   controls.plan = undefined
 })
 
@@ -153,29 +146,11 @@ describe('DAW asynchronous playback controls', () => {
     wrapper.unmount()
   })
 
-  it('switches highlights to the edited clip when the queued audio starts', async () => {
+  it('highlights from the sounding source snapshot and hides offsets after an edit', async () => {
     vi.stubGlobal('AudioContext', class {})
     controls.resume.mockResolvedValue(undefined)
-    const applied = deferred()
-    let submitted: DawProject
     controls.play.mockImplementation(async (project, fromBeat) => {
-      submitted = project as DawProject
-      controls.plan = createPlaybackPlan(submitted, fromBeat)
-    })
-    controls.applyClipEdits.mockImplementation(async ([edit]) => {
-      if (!edit) return
-      await applied.promise
-      const lane = submitted.instrumentLanes[0]!
-      controls.plan = createPlaybackPlan({
-        ...submitted,
-        instrumentLanes: [
-          {
-            ...lane,
-            clips: [{ ...lane.clips[0]!, source: edit!.source }],
-          },
-        ],
-      })
-      return controls.plan
+      controls.plan = createPlaybackPlan(project as DawProject, fromBeat)
     })
     const wrapper = mount(DawView)
     await wrapper.getComponent(PitchedLane).trigger('dblclick', { clientX: 0 })
@@ -186,22 +161,39 @@ describe('DAW asynchronous playback controls', () => {
     await flushPromises()
     expect(wrapper.get('.source-editor [data-playing="true"]').text()).toBe('C')
 
-    await editor.setValue('C D (')
+    await editor.setValue('# inserted line\nC D')
     await editor.trigger('blur')
-    expect(controls.applyClipEdits.mock.calls.every(([edits]) => !edits.length)).toBe(true)
-    controls.applyClipEdits.mockClear()
-
-    await editor.setValue('# inserted line\nE D')
-    await editor.trigger('blur')
+    await flushPromises()
     expect(wrapper.find('.source-editor [data-playing="true"]').exists()).toBe(false)
     expect(wrapper.get('[aria-label="Play"]').attributes('aria-pressed')).toBe('true')
-    expect(controls.applyClipEdits).toHaveBeenCalledExactlyOnceWith([
-      expect.objectContaining({ source: '# inserted line\nE D' }),
-    ])
-    applied.resolve()
+    wrapper.unmount()
+  })
+
+  it('uses the moved clip position on the next Play and clears its stale highlight', async () => {
+    vi.stubGlobal('AudioContext', class {})
+    controls.resume.mockResolvedValue(undefined)
+    controls.play.mockImplementation(async (project, fromBeat) => {
+      controls.plan = createPlaybackPlan(project as DawProject, fromBeat)
+    })
+    const wrapper = mount(DawView)
+    const lane = wrapper.getComponent(PitchedLane)
+    await lane.trigger('dblclick', { clientX: 0 })
+    const play = wrapper.get('[aria-label="Play from clip start"]')
+    await play.trigger('click')
     await flushPromises()
-    expect(wrapper.get('.source-editor [data-playing="true"]').text()).toBe('E')
+    expect(wrapper.find('.source-editor [data-playing="true"]').exists()).toBe(true)
+    expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(0)
+
+    lane.vm.$emit('move', lane.props('lane').clips[0]!, 4)
+    await flushPromises()
     expect(controls.play).toHaveBeenCalledOnce()
+    expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(0)
+    expect(wrapper.find('.source-editor [data-playing="true"]').exists()).toBe(false)
+
+    await play.trigger('click')
+    await flushPromises()
+    expect(controls.play).toHaveBeenCalledTimes(2)
+    expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(4)
     wrapper.unmount()
   })
 

@@ -62,7 +62,7 @@ interface BasePlaybackLane {
   readonly name: string
   readonly gain: number
   readonly notes: readonly PlaybackNote[]
-  readonly clipSources?: Readonly<Record<string, string>>
+  readonly clips?: Readonly<Record<string, { readonly source: string; readonly start: string }>>
   readonly effectBusId?: string
 }
 
@@ -237,8 +237,13 @@ export const createPlaybackPlan = (
       name: lane.name,
       gain: lane.gain,
       notes: Object.freeze(notes),
-      clipSources: Object.freeze(
-        Object.fromEntries(lane.clips.map(({ id, source }) => [id, source])),
+      clips: Object.freeze(
+        Object.fromEntries(
+          lane.clips.map(({ id, source, start }) => [
+            id,
+            Object.freeze({ source, start: start.toFraction() }),
+          ]),
+        ),
       ),
       ...(lane.effectBusId === undefined ? {} : { effectBusId: lane.effectBusId }),
     }

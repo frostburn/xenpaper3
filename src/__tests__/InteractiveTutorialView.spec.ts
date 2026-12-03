@@ -34,7 +34,6 @@ vi.mock('../daw/audio-engine', () => ({
     context = { state: 'suspended', resume: audio.resume }
     play = audio.play
     stop = audio.stop
-    cancelPendingPlay = () => {}
     dispose = audio.dispose
     get positionBeats() {
       return audio.positionBeats

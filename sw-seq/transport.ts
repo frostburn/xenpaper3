@@ -123,34 +123,21 @@ export class Transport extends EventTarget {
     return this.loopEndPos - this.loopStartPos
   }
 
-  /** Start at an explicit audio-clock time when replacing an already sounding score. */
-  start(offset = 0, audibleTime?: number) {
+  start(offset = 0) {
     if (!Number.isFinite(offset)) throw new RangeError('Transport offset must be finite')
-    if (audibleTime !== undefined && !Number.isFinite(audibleTime))
-      throw new RangeError('Transport start time must be finite')
     if (this.active) this.stop()
     if (this.tickTimeout !== undefined) clearTimeout(this.tickTimeout)
     this.tickTimeout = undefined
 
     const runId = ++this.runId
     this.endedDispatched = false
-    const now = round(this.context.currentTime * this.context.sampleRate)
-    this.audibleStartTime =
-      audibleTime === undefined
-        ? now + this._lookAhead
-        : Math.max(now, round(audibleTime * this.context.sampleRate))
-    this.lastTickTime = this.audibleStartTime - this._lookAhead
+    this.lastTickTime = round(this.context.currentTime * this.context.sampleRate)
+    this.audibleStartTime = this.lastTickTime + this._lookAhead
     this.startPosition = this.normalizePosition(round(offset * this.context.sampleRate))
     this.schedulePosition = this.startPosition
     this.stoppedPosition = this.startPosition
     this.active = true
     this.onInterval(runId)
-  }
-
-  /** Audio-clock time for an absolute position in the current, unlooped run. */
-  contextTimeAt(position: number): number {
-    const samples = round(position * this.context.sampleRate)
-    return (this.audibleStartTime + samples - this.startPosition) / this.context.sampleRate
   }
 
   private clockPosition(): number {

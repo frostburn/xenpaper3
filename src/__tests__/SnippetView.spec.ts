@@ -16,7 +16,6 @@ vi.mock('../daw/audio-engine', () => ({
     context = { state: 'suspended', resume: audio.resume }
     play = audio.play
     stop = audio.stop
-    cancelPendingPlay = () => {}
     dispose = audio.dispose
     positionBeats = 1
   },
@@ -107,7 +106,7 @@ describe('snippet view', () => {
     expect(audio.dispose).toHaveBeenCalledOnce()
   })
 
-  it('keeps the previous preview and active audio while an invalid draft is being edited', async () => {
+  it('stops playback on a committed edit and retains the previous preview for invalid source', async () => {
     audio.resume.mockResolvedValue(undefined)
     audio.play.mockResolvedValue(undefined)
     const { wrapper } = await open()
@@ -127,9 +126,9 @@ describe('snippet view', () => {
     expect(wrapper.get('.source-errors').text()).toBe('Line 1, column 6 · Unexpected end of input.')
     expect(wrapper.get('.source-errors li').attributes('title')).toMatch(/^Expected /)
     const play = wrapper.get<HTMLButtonElement>('[aria-label="Play"]')
-    expect(play.attributes('aria-pressed')).toBe('true')
+    expect(play.attributes('aria-pressed')).toBe('false')
     expect(play.element.disabled).toBe(true)
-    expect(audio.stop).not.toHaveBeenCalled()
+    expect(audio.stop).toHaveBeenCalledOnce()
     wrapper.unmount()
   })
 

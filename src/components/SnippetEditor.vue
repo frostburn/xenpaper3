@@ -44,7 +44,6 @@ const settingsLane = computed<PitchedInstrumentLane>(() => ({
 const audioError = ref('')
 const playing = ref(false)
 const pending = ref(false)
-const liveEditPending = ref(false)
 const playhead = ref(0)
 const active = shallowRef<{ source: string; notes: readonly PlaybackNote[] }>()
 const playingRanges = computed(() =>
@@ -72,27 +71,18 @@ const canPlay = computed(
 let engine: DawAudioEngine | undefined
 let timer: ReturnType<typeof setInterval> | undefined
 let playRequest = 0
-let liveEditRequest = 0
-let draftSource: string | undefined
 
 watch(
   request,
   (revision) => {
     audioError.value = ''
-    cancelLiveEdit()
-    if (pending.value) {
-      playRequest++
-      fullCompiler.cancel()
-      engine?.cancelPendingPlay()
-      pending.value = false
-    }
+    if (playing.value || pending.value) stop()
     compiler.run({ kind: 'snippet', snippet: JSON.parse(revision) as Snippet }, (response) => {
       if (revision !== request.value || response.kind === 'cancelled') return
       if (props.simplified) compiler.dispose()
       if (response.kind === 'snippet') {
         reply.value = { request: revision, result: response.result }
         if (response.result.pianoRoll) lastPreview.value = response.result
-        applyLiveEdit(response.result)
       } else if (response.kind === 'error') {
         reply.value = {
           request: revision,
@@ -116,55 +106,7 @@ watch(
   { immediate: true },
 )
 
-function cancelLiveEdit() {
-  liveEditRequest++
-  liveEditPending.value = false
-  if (playing.value && !pending.value) engine?.cancelPendingPlay()
-}
-
-function applyLiveEdit(result: SnippetPreview) {
-  const playback = engine
-  const source = props.source
-  if (
-    !playing.value ||
-    pending.value ||
-    !playback ||
-    !result.project ||
-    !result.playback ||
-    (draftSource !== undefined && draftSource !== source) ||
-    source === active.value?.source
-  )
-    return
-  const revision = ++liveEditRequest
-  liveEditPending.value = true
-  void playback
-    .applyAtNextBeat(parseDawProject(result.project), SNIPPET_PLAYBACK_OPTIONS)
-    .then((plan) => {
-      if (playing.value && plan && plan === playback.playbackPlan)
-        active.value = { source, notes: plan.lanes[0]?.notes ?? [] }
-    })
-    .catch((error: unknown) => {
-      if (revision === liveEditRequest)
-        audioError.value = error instanceof Error ? error.message : String(error)
-    })
-    .finally(() => {
-      if (revision === liveEditRequest) liveEditPending.value = false
-    })
-}
-
-const onSourceDraft = (source: string) => {
-  draftSource = source
-  cancelLiveEdit()
-}
-
-const commitSource = (source: string) => {
-  draftSource = undefined
-  if (source === props.source && current.value) applyLiveEdit(current.value)
-  emit('update:source', source)
-}
-
 const finishPlayback = () => {
-  liveEditPending.value = false
   clearInterval(timer)
   timer = undefined
   active.value = undefined
@@ -172,9 +114,8 @@ const finishPlayback = () => {
   playhead.value = 0
 }
 
-const stop = () => {
+function stop() {
   playRequest++
-  cancelLiveEdit()
   fullCompiler.cancel()
   engine?.stop()
   pending.value = false
@@ -192,7 +133,6 @@ const compileForPlayback = (snapshot: Snippet) =>
 
 const play = async () => {
   if (!canPlay.value || pending.value) return
-  cancelLiveEdit()
   const snapshot = JSON.parse(request.value) as Snippet
   const revision = ++playRequest
   let result = current.value
@@ -262,7 +202,6 @@ onBeforeUnmount(() => {
       >
     </div>
     <p v-if="audioError" role="alert" class="error">{{ audioError }}</p>
-    <p v-if="liveEditPending" role="status">Applying clip edits…</p>
     <div class="workspace">
       <section aria-label="Clip editor" class="clip-editor">
         <h2 v-if="!simplified">Clip source</h2>
@@ -273,8 +212,7 @@ onBeforeUnmount(() => {
           :syntax-tokens="current?.tokens ?? []"
           :diagnostics="current?.diagnostics"
           :playing-ranges="playingRanges"
-          @draft-change="onSourceDraft"
-          @update:source="commitSource"
+          @update:source="emit('update:source', $event)"
         />
       </section>
       <section aria-label="Instrument config" class="instrument-config">
