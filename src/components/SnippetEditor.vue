@@ -1,16 +1,20 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { compileSnippet, SNIPPET_PLAYBACK_OPTIONS } from '../snippet'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { SNIPPET_PLAYBACK_OPTIONS, type Snippet } from '../snippet'
 import { DawAudioEngine } from '../daw/audio-engine'
 import {
   createDefaultProject,
+  parseDawProject,
   type InstrumentSource,
   type PitchedInstrumentLane,
 } from '../daw/project'
 import XenpaperSourceEditor from './daw/XenpaperSourceEditor.vue'
 import InstrumentSettings from './daw/InstrumentSettings.vue'
 import PianoRoll from './PianoRoll.vue'
-import { parseLaneNotes } from '../daw/score'
+import { ScoreSourceError } from '../daw/score'
+import type { PlaybackNote } from '../daw/playback-plan'
+import { ScoreWorkerClient } from '../live-score-client'
+import { previewLimitDiagnostic, readPlaybackSnapshot, type SnippetPreview } from '../live-score'
 
 const props = withDefaults(
   defineProps<{
@@ -33,13 +37,6 @@ const snippet = computed(() => ({
   source: props.source,
   lane: { source: props.laneSource, instrument: props.instrument, gain: props.gain },
 }))
-const compiled = computed(() => {
-  try {
-    return { result: compileSnippet(snippet.value), error: '' }
-  } catch (error) {
-    return { result: undefined, error: error instanceof Error ? error.message : String(error) }
-  }
-})
 const settingsLane = computed<PitchedInstrumentLane>(() => ({
   ...(createDefaultProject().instrumentLanes[0]! as PitchedInstrumentLane),
   ...snippet.value.lane,
@@ -48,69 +45,131 @@ const audioError = ref('')
 const playing = ref(false)
 const pending = ref(false)
 const playhead = ref(0)
-const playbackNotes = computed(() => {
-  const project = compiled.value.result?.project
-  return project ? parseLaneNotes(project.instrumentLanes[0]!, {}, undefined, undefined, true) : []
-})
+const active = shallowRef<{ source: string; notes: readonly PlaybackNote[] }>()
 const playingRanges = computed(() =>
-  playing.value
-    ? playbackNotes.value
-        .filter(({ beat, duration }) => beat <= playhead.value && playhead.value < beat + duration)
-        .flatMap(({ sourceRanges }) => sourceRanges)
+  active.value?.source === props.source
+    ? active.value.notes
+        .filter(({ startBeat, endBeat }) => startBeat <= playhead.value && playhead.value < endBeat)
+        .flatMap(({ sourceRanges }) => sourceRanges ?? [])
     : [],
 )
+
+const compiler = new ScoreWorkerClient()
+const fullCompiler = new ScoreWorkerClient()
+const request = computed(() => JSON.stringify(snippet.value))
+const reply = shallowRef<{ request: string; result: SnippetPreview }>()
+const lastPreview = shallowRef<SnippetPreview>()
+const current = computed(() =>
+  reply.value?.request === request.value ? reply.value.result : undefined,
+)
+const canPlay = computed(
+  () =>
+    current.value?.playback ||
+    current.value?.diagnostics.some(({ code }) => code === 'XP_EXPANSION_LIMIT'),
+)
+
 let engine: DawAudioEngine | undefined
 let timer: ReturnType<typeof setInterval> | undefined
 let playRequest = 0
 
-const stop = () => {
-  playRequest++
-  engine?.stop()
-  clearInterval(timer)
-  timer = undefined
-  playing.value = false
-  pending.value = false
-  playhead.value = 0
-}
 watch(
-  snippet,
-  () => {
-    stop()
+  request,
+  (revision) => {
     audioError.value = ''
+    if (playing.value || pending.value) stop()
+    compiler.run({ kind: 'snippet', snippet: JSON.parse(revision) as Snippet }, (response) => {
+      if (revision !== request.value || response.kind === 'cancelled') return
+      if (props.simplified) compiler.dispose()
+      if (response.kind === 'snippet') {
+        reply.value = { request: revision, result: response.result }
+        if (response.result.pianoRoll) lastPreview.value = response.result
+      } else if (response.kind === 'error') {
+        reply.value = {
+          request: revision,
+          result: {
+            tokens: [],
+            diagnostics: [
+              response.timedOut
+                ? previewLimitDiagnostic(response.message)
+                : {
+                    code: 'XP_EVALUATION',
+                    severity: 'error',
+                    locations: [],
+                    message: response.message,
+                  },
+            ],
+          },
+        }
+      }
+    })
   },
-  { deep: true },
+  { immediate: true },
 )
 
+const finishPlayback = () => {
+  clearInterval(timer)
+  timer = undefined
+  active.value = undefined
+  playing.value = false
+  playhead.value = 0
+}
+
+function stop() {
+  playRequest++
+  fullCompiler.cancel()
+  engine?.stop()
+  pending.value = false
+  finishPlayback()
+}
+
+const compileForPlayback = (snapshot: Snippet) =>
+  new Promise<SnippetPreview | undefined>((resolve, reject) => {
+    fullCompiler.run({ kind: 'snippet', snippet: snapshot, full: true }, (response) => {
+      if (response.kind === 'snippet') resolve(response.result)
+      else if (response.kind === 'error') reject(new Error(response.message))
+      else resolve(undefined)
+    })
+  })
+
 const play = async () => {
-  const result = compiled.value.result
-  if (!result || pending.value) return
-  stop()
-  const request = ++playRequest
+  if (!canPlay.value || pending.value) return
+  const snapshot = JSON.parse(request.value) as Snippet
+  const revision = ++playRequest
+  let result = current.value
   pending.value = true
   audioError.value = ''
   try {
     engine ??= new DawAudioEngine()
-    engine.addEventListener('ended', stop)
+    engine.addEventListener('ended', finishPlayback)
     if (engine.context.state === 'suspended') await engine.context.resume()
-    if (request !== playRequest) return
-    await engine.play(result.project, 0, SNIPPET_PLAYBACK_OPTIONS)
-    if (request !== playRequest) return
+    if (revision !== playRequest) return
+    if (!result?.playback) result = await compileForPlayback(snapshot)
+    if (revision !== playRequest) return
+    if (!result?.project || !result.playback) throw new ScoreSourceError(result?.diagnostics ?? [])
+    const plan = readPlaybackSnapshot(result.playback)
+    await engine.play(parseDawProject(result.project), 0, SNIPPET_PLAYBACK_OPTIONS, plan)
+    if (revision !== playRequest) return
+    clearInterval(timer)
+    active.value = { source: snapshot.source, notes: plan.lanes[0]?.notes ?? [] }
     playhead.value = engine.positionBeats
     playing.value = true
     timer = setInterval(() => {
       playhead.value = engine?.positionBeats ?? 0
     }, 25)
   } catch (error) {
-    if (request === playRequest)
+    if (revision === playRequest)
       audioError.value = error instanceof Error ? error.message : String(error)
   } finally {
-    if (request === playRequest) pending.value = false
+    if (revision === playRequest) pending.value = false
   }
 }
 defineExpose({ stop })
 onBeforeUnmount(() => {
   stop()
-  engine?.removeEventListener('ended', stop)
+  compiler.cancel()
+  compiler.dispose()
+  fullCompiler.dispose()
+  engine?.removeEventListener('ended', finishPlayback)
   engine?.dispose()
 })
 </script>
@@ -123,7 +182,7 @@ onBeforeUnmount(() => {
           type="button"
           aria-label="Play"
           :aria-pressed="playing"
-          :disabled="pending || !compiled.result"
+          :disabled="pending || !canPlay"
           @click="play"
         >
           Play
@@ -138,8 +197,8 @@ onBeforeUnmount(() => {
         :aria-hidden="!pending"
         >Preparing audio…</span
       >
-      <span v-if="!simplified && compiled.result" class="duration"
-        >{{ compiled.result.score.duration.toFraction() }} beats</span
+      <span v-if="!simplified && lastPreview" class="duration"
+        >{{ lastPreview.duration }} beats</span
       >
     </div>
     <p v-if="audioError" role="alert" class="error">{{ audioError }}</p>
@@ -150,11 +209,11 @@ onBeforeUnmount(() => {
           :editor-label="editorLabel"
           :source="source"
           :rows="rows"
-          :diagnostics="compiled.result?.diagnostics"
+          :syntax-tokens="current?.tokens ?? []"
+          :diagnostics="current?.diagnostics"
           :playing-ranges="playingRanges"
           @update:source="emit('update:source', $event)"
         />
-        <p v-if="compiled.error" role="alert" class="error">{{ compiled.error }}</p>
       </section>
       <section aria-label="Instrument config" class="instrument-config">
         <h2 v-if="!simplified">Instrument config</h2>
@@ -179,7 +238,7 @@ onBeforeUnmount(() => {
       </section>
     </div>
     <section v-if="!simplified" class="preview" aria-label="Snippet piano roll">
-      <PianoRoll :score="compiled.result?.score" theme="dark" />
+      <PianoRoll :preview="lastPreview?.pianoRoll" theme="dark" />
     </section>
   </div>
 </template>

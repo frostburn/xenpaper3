@@ -15,6 +15,7 @@ const props = defineProps<{
   visibleStart?: number
   visibleWidth?: number
   drumSamples?: readonly string[]
+  syntaxTokens?: readonly XenpaperHighlightToken[]
   playingRanges?: readonly SourceRange[]
 }>()
 
@@ -42,8 +43,12 @@ onMounted(() => {
 })
 onBeforeUnmount(() => resizeObserver?.disconnect())
 
-const tokens = computed<XenpaperHighlightToken[]>(() => {
+const tokens = computed<readonly XenpaperHighlightToken[]>(() => {
   if (!props.source) return []
+  if (props.syntaxTokens)
+    return props.syntaxTokens.length
+      ? props.syntaxTokens
+      : [{ kind: 'unparsed', text: props.source, start: 0, end: props.source.length }]
   try {
     return highlightXenpaper(parse(props.source, { drumSamples: props.drumSamples }))
   } catch {

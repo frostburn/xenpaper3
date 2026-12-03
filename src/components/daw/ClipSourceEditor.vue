@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { beatToNumber, type SourceClip } from '../../daw/project'
 import type { Diagnostic } from 'xenpaper-lang'
 import type { SourceLineCaret } from '../../daw/score'
+import type { XenpaperHighlightToken } from '../../xenpaperSyntaxHighlight'
 import ToggleSwitch from '../ToggleSwitch.vue'
 import XenpaperSourceEditor from './XenpaperSourceEditor.vue'
 
@@ -12,6 +13,7 @@ defineProps<{
   sourceKey?: string
   drumSamples?: readonly string[]
   diagnostics?: readonly Diagnostic[]
+  syntaxTokens?: readonly XenpaperHighlightToken[]
   playingRanges?: readonly { readonly start: number; readonly end: number }[]
   lineCarets?: readonly SourceLineCaret[]
   solo?: boolean
@@ -74,6 +76,7 @@ defineExpose({ focus: () => editor.value?.focus() })
       :source-key="sourceKey"
       :drum-samples="drumSamples"
       :diagnostics="diagnostics"
+      :syntax-tokens="syntaxTokens"
       :playing-ranges="playingRanges"
       :line-carets="lineCarets"
       :rows="14"

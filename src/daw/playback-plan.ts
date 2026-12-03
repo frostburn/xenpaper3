@@ -2,13 +2,14 @@ import { compileSpreadAutomation, type SpreadAutomationPlan } from './spread-aut
 import type { DawProject, DrumkitSource, InstrumentSource } from './project'
 import {
   compileEffectSettings,
-  compileLaneSourceInitialization,
   compileEffectTimeline,
   type EffectSettings,
   compileSourceInitialization,
-  parseLaneNotes,
+  compileLaneScore,
   type EnvelopeSettings,
+  type LaneScore,
   type ScheduledLaneNote,
+  type SourceRange,
 } from './score'
 import { globalTimeSignatureChanges, TempoMap } from './timeline'
 import {
@@ -52,6 +53,8 @@ export interface PlaybackNote {
   readonly envelope: EnvelopeSettings
   readonly pitch: PitchAutomationPlan
   readonly sample?: string
+  readonly clipId?: string
+  readonly sourceRanges?: readonly SourceRange[]
 }
 
 interface BasePlaybackLane {
@@ -59,6 +62,7 @@ interface BasePlaybackLane {
   readonly name: string
   readonly gain: number
   readonly notes: readonly PlaybackNote[]
+  readonly clips?: Readonly<Record<string, { readonly source: string; readonly start: string }>>
   readonly effectBusId?: string
 }
 
@@ -160,6 +164,8 @@ export interface PlaybackPlanOptions {
   readonly allowClipTempoDirective?: boolean
   /** Standalone snippets have no meter until their source explicitly declares one. */
   readonly inheritProjectTimeSignature?: boolean
+  /** Editor playback may begin while live clip sizing is still pending. */
+  readonly deriveClipLengths?: boolean
 }
 
 /**
@@ -172,6 +178,7 @@ export const createPlaybackPlan = (
   project: DawProject,
   fromBeat = 0,
   options: PlaybackPlanOptions = {},
+  laneScores?: ReadonlyMap<string, LaneScore>,
 ): PlaybackPlan => {
   assertPlaybackStart(fromBeat)
   const tempoMap = TempoMap.fromProject(project)
@@ -193,13 +200,17 @@ export const createPlaybackPlan = (
 
   for (const lane of project.instrumentLanes) {
     const notes: PlaybackNote[] = []
-    for (const note of parseLaneNotes(
-      lane,
-      globalInitialization,
-      timeSignature,
-      timeSignatureChanges,
-      options.allowClipTempoDirective,
-    )) {
+    const laneScore =
+      laneScores?.get(lane.id) ??
+      compileLaneScore(
+        lane,
+        globalInitialization,
+        timeSignature,
+        timeSignatureChanges,
+        options.allowClipTempoDirective,
+        options.deriveClipLengths,
+      )
+    for (const { note, clip } of laneScore.notes) {
       const window = notePlaybackWindow(note.beat, note.duration, fromBeat)
       if (!window) continue
       const when = tempoMap.beatToSeconds(window.startBeat)
@@ -215,6 +226,8 @@ export const createPlaybackPlan = (
           envelope: Object.freeze({ ...note.envelope }),
           pitch: compilePitchAutomation(note, tempoMap, window.startBeat, window.endBeat),
           sample: note.sample,
+          clipId: clip.id,
+          sourceRanges: note.sourceRanges,
         }),
       )
     }
@@ -224,6 +237,14 @@ export const createPlaybackPlan = (
       name: lane.name,
       gain: lane.gain,
       notes: Object.freeze(notes),
+      clips: Object.freeze(
+        Object.fromEntries(
+          lane.clips.map(({ id, source, start }) => [
+            id,
+            Object.freeze({ source, start: start.toFraction() }),
+          ]),
+        ),
+      ),
       ...(lane.effectBusId === undefined ? {} : { effectBusId: lane.effectBusId }),
     }
     lanes.push(
@@ -235,16 +256,7 @@ export const createPlaybackPlan = (
             instrument: snapshotSource(lane.instrument),
             ...(lane.instrument.type === 'patch' && lane.instrument.patchPreset === 'unison'
               ? {
-                  spread: compileSpreadAutomation(
-                    compileLaneSourceInitialization(
-                      lane.source,
-                      globalInitialization,
-                      timeSignature,
-                      options.allowClipTempoDirective,
-                    ),
-                    tempoMap,
-                    fromBeat,
-                  ),
+                  spread: compileSpreadAutomation(laneScore.initialization, tempoMap, fromBeat),
                 }
               : {}),
           }),

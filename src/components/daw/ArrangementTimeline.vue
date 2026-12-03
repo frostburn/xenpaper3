@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { clamp } from 'xen-dev-utils'
+import type { TimeSignatureChange } from '../../daw/project'
+import { visibleMeasureBoundaries } from '../../daw/timeline'
 
 const props = defineProps<{
   endBeat: number
@@ -10,6 +12,7 @@ const props = defineProps<{
   scrollLeft: number
   follow: boolean
   barlines?: readonly number[]
+  meterChanges?: readonly TimeSignatureChange[]
 }>()
 const emit = defineEmits<{
   'update:scrollLeft': [pixels: number]
@@ -42,6 +45,13 @@ const marks = computed(() => {
 const visibleBarlines = computed(() => {
   const firstBeat = props.scrollLeft / props.pixelsPerBeat
   const lastBeat = (props.scrollLeft + viewportWidth.value) / props.pixelsPerBeat
+  if (props.meterChanges)
+    return visibleMeasureBoundaries(
+      props.meterChanges,
+      firstBeat,
+      Math.min(lastBeat, props.endBeat + 8),
+      props.pixelsPerBeat,
+    )
   return props.barlines?.filter((beat) => beat >= firstBeat && beat <= lastBeat) ?? []
 })
 const scrollTo = (pixels: number) => {

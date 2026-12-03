@@ -7,7 +7,7 @@ import {
   reactive,
   ref,
   watch,
-  watchEffect,
+  shallowRef,
 } from 'vue'
 import { clamp, Fraction } from 'xen-dev-utils'
 import ArrangementTimeline from '../components/daw/ArrangementTimeline.vue'
@@ -21,20 +21,16 @@ import PitchedLane from '../components/daw/PitchedLane.vue'
 import TransportControls from '../components/daw/TransportControls.vue'
 import TimeDomainVisualiser from '../components/TimeDomainVisualiser.vue'
 import { DawAudioEngine, renderProjectToWavBlob } from '../daw/audio-engine'
-import { globalTimeSignatureChanges, measureBoundaries } from '../daw/timeline'
-import { demoProjects } from '../demo-projects'
+import type { PlaybackPlan } from '../daw/playback-plan'
+import { ScoreWorkerClient } from '../live-score-client'
 import {
-  clipSourceDiagnostics,
-  compileLaneSourceInitialization,
-  compileSourceInitialization,
-  drumSamplesForLane,
-  parseClipNotes,
-  parseDrumClipNotes,
-  sourceClipLength,
-  sourceLineCarets,
-  type ScheduledLaneNote,
-  type SourceRange,
-} from '../daw/score'
+  dawPreviewInput,
+  readTimeSignature,
+  type DawPreview,
+  type LanePreview,
+} from '../live-score'
+import { demoProjects } from '../demo-projects'
+import { drumSamplesForLane, type ScheduledLaneNote, type SourceRange } from '../daw/score'
 import {
   beat,
   beatToNumber,
@@ -51,6 +47,7 @@ import {
   type InstrumentLane,
   type EffectLane,
   type SourceClip,
+  type TimeSignatureChange,
 } from '../daw/project'
 
 const project = ref(createDefaultProject())
@@ -70,7 +67,7 @@ const shortcutsOpen = ref(false)
 const displayMode = ref<ClipDisplayMode>('piano-roll')
 const workspaceView = ref<'arrangement' | 'mixer'>('arrangement')
 const playing = ref(false)
-const soloClipKey = ref<string>()
+const activePlan = shallowRef<PlaybackPlan>()
 const soloSelectedClip = ref(false)
 const playbackError = ref('')
 const renderTailSeconds = ref(2)
@@ -154,103 +151,76 @@ const selectedLane = computed(() =>
 const selectedClip = computed(() =>
   selectedLane.value?.clips.find(({ id }) => id === selectedClipId.value),
 )
-const selectedClipDiagnostics = computed(() => {
+const previewCompiler = new ScoreWorkerClient()
+const previewInput = computed(() => dawPreviewInput(project.value))
+const previewRequest = computed(() => JSON.stringify(previewInput.value))
+const previewReply = shallowRef<{ request: string; result: DawPreview }>()
+const previewError = ref('')
+const lastClipNotes = shallowRef(new Map<string, readonly ScheduledLaneNote[]>())
+const lastMeterChanges = shallowRef<readonly TimeSignatureChange[]>()
+const currentPreview = computed(() =>
+  previewReply.value?.request === previewRequest.value ? previewReply.value.result : undefined,
+)
+const selectedClipPreview = computed(() => {
   const lane = selectedLane.value
   const clip = selectedClip.value
-  if (!lane || !clip) return []
-  try {
-    const global = compileSourceInitialization(
-      project.value.globalTrack.source,
-      {},
-      true,
-      project.value.globalTrack.timeSignatureChanges[0],
-    )
-    const initialization = compileLaneSourceInitialization(
-      lane.source,
-      global,
-      project.value.globalTrack.timeSignatureChanges[0],
-    )
-    return clipSourceDiagnostics(
-      clip.source,
-      drumSamplesForLane(lane),
-      initialization,
-      clip.start,
-      project.value.globalTrack.timeSignatureChanges[0],
-      globalMeterChanges.value,
-    )
-  } catch {
-    return []
-  }
+  return lane && clip ? currentPreview.value?.lanes[lane.id]?.clips[clip.id] : undefined
 })
-const clipNotes = computed(() => {
-  const notes = new Map<string, readonly ScheduledLaneNote[]>()
-  let global
-  try {
-    global = compileSourceInitialization(
-      project.value.globalTrack.source,
-      {},
-      true,
-      project.value.globalTrack.timeSignatureChanges[0],
-    )
-  } catch {
-    return notes
-  }
-  for (const lane of project.value.instrumentLanes) {
-    let initialization
-    try {
-      initialization = compileLaneSourceInitialization(
-        lane.source,
-        global,
-        project.value.globalTrack.timeSignatureChanges[0],
-      )
-    } catch {
-      continue
-    }
-    const samples = drumSamplesForLane(lane)
-    for (const clip of lane.clips) {
-      try {
-        notes.set(
-          clipSourceKey(lane.id, clip.id),
-          samples.length
-            ? parseDrumClipNotes(
-                clip.source,
-                samples,
-                beatToNumber(clip.length),
-                initialization,
-                clip.start,
-                project.value.globalTrack.timeSignatureChanges[0],
-                globalMeterChanges.value,
-              )
-            : parseClipNotes(
-                clip.source,
-                beatToNumber(clip.length),
-                initialization,
-                clip.start,
-                project.value.globalTrack.timeSignatureChanges[0],
-                globalMeterChanges.value,
-              ),
-        )
-      } catch {
-        // Invalid clip source has no playback highlights while it is being edited.
-      }
-    }
-  }
-  return notes
-})
+const emptyFeedback = { tokens: [], diagnostics: [] }
+const lanePreviews = computed(
+  () =>
+    new Map(
+      project.value.instrumentLanes.map((lane): [string, LanePreview] => {
+        const current = currentPreview.value?.lanes[lane.id]
+        return [
+          lane.id,
+          {
+            source: current?.source ?? emptyFeedback,
+            clips: Object.fromEntries(
+              lane.clips.map((clip) => [
+                clip.id,
+                {
+                  ...(current?.clips[clip.id] ?? emptyFeedback),
+                  notes: lastClipNotes.value.get(clipSourceKey(lane.id, clip.id)) ?? [],
+                  lineCarets: current?.clips[clip.id]?.lineCarets ?? [],
+                },
+              ]),
+            ),
+          },
+        ]
+      }),
+    ),
+)
+
 const playingRangesByLane = computed(() => {
-  const ranges = new Map<string, Record<string, readonly SourceRange[]>>()
-  if (!playing.value) return ranges
-  for (const lane of project.value.instrumentLanes) {
-    const clips: Record<string, readonly SourceRange[]> = {}
-    for (const clip of lane.clips) {
-      const key = clipSourceKey(lane.id, clip.id)
-      if (soloClipKey.value && soloClipKey.value !== key) continue
-      const relativeBeat = playhead.value - beatToNumber(clip.start)
-      clips[clip.id] = (clipNotes.value.get(key) ?? [])
-        .filter(({ beat, duration }) => beat <= relativeBeat && relativeBeat < beat + duration)
-        .flatMap(({ sourceRanges }) => sourceRanges)
+  const ranges = new Map<string, Readonly<Record<string, readonly SourceRange[]>>>()
+  if (!playing.value || !activePlan.value) return ranges
+  for (const activeLane of activePlan.value.lanes) {
+    const currentLane = project.value.instrumentLanes.find(({ id }) => id === activeLane.id)
+    if (!currentLane) continue
+    const currentClips = new Map(currentLane.clips.map((clip) => [clip.id, clip]))
+    const clips = new Map<string, SourceRange[]>()
+    for (const note of activeLane.notes) {
+      if (
+        note.clipId === undefined ||
+        !note.sourceRanges?.length ||
+        note.startBeat > playhead.value ||
+        playhead.value >= note.endBeat
+      )
+        continue
+      const current = currentClips.get(note.clipId)
+      const sounding = activeLane.clips?.[note.clipId]
+      if (
+        !current ||
+        sounding?.source !== current.source ||
+        sounding.start !== current.start.toFraction()
+      )
+        continue
+      const previous = clips.get(note.clipId) ?? []
+      for (const range of note.sourceRanges) previous.push(range)
+      clips.set(note.clipId, previous)
     }
-    ranges.set(lane.id, clips)
+    ranges.set(activeLane.id, Object.fromEntries(clips))
   }
   return ranges
 })
@@ -258,45 +228,6 @@ const selectedClipPlayingRanges = computed(() => {
   const lane = selectedLane.value
   const clip = selectedClip.value
   return lane && clip ? (playingRangesByLane.value.get(lane.id)?.[clip.id] ?? []) : []
-})
-const selectedClipLineCarets = computed(() => {
-  const lane = selectedLane.value
-  const clip = selectedClip.value
-  if (!lane || !clip) return []
-  try {
-    const signature = project.value.globalTrack.timeSignatureChanges[0]!
-    const global = compileSourceInitialization(
-      project.value.globalTrack.source,
-      {},
-      true,
-      signature,
-    )
-    const initialization = compileLaneSourceInitialization(lane.source, global, signature)
-    const samples = drumSamplesForLane(lane)
-    const notes = samples.length
-      ? parseDrumClipNotes(
-          clip.source,
-          samples,
-          beatToNumber(clip.length),
-          initialization,
-          clip.start,
-          signature,
-          globalMeterChanges.value,
-        )
-      : parseClipNotes(
-          clip.source,
-          beatToNumber(clip.length),
-          initialization,
-          clip.start,
-          signature,
-          globalMeterChanges.value,
-        )
-    // The editor only needs the selected clip. Avoid evaluating clipNotes here: that
-    // would parse every clip in the project after each source edit or clip move.
-    return sourceLineCarets(clip.source, notes)
-  } catch {
-    return []
-  }
 })
 const projectEndBeat = computed(() =>
   Math.max(
@@ -306,73 +237,9 @@ const projectEndBeat = computed(() =>
     ),
   ),
 )
-const globalMeterChanges = computed(() =>
-  globalTimeSignatureChanges(
-    project.value.globalTrack.source,
-    project.value.globalTrack.timeSignatureChanges[0]!,
-  ),
+const globalMeterChanges = computed(
+  () => lastMeterChanges.value ?? [project.value.globalTrack.timeSignatureChanges[0]!],
 )
-const timelineBarlines = computed(() =>
-  measureBoundaries(globalMeterChanges.value, projectEndBeat.value + 8),
-)
-const globalSourceDiagnostics = computed(() => {
-  try {
-    return clipSourceDiagnostics(
-      project.value.globalTrack.source,
-      [],
-      {},
-      beat(0),
-      project.value.globalTrack.timeSignatureChanges[0],
-      undefined,
-      true,
-    )
-  } catch {
-    return []
-  }
-})
-watchEffect(() => {
-  const signature = project.value.globalTrack.timeSignatureChanges[0]!
-  const defaultBar = beat(signature.numerator * 4, signature.denominator)
-  let globalInitialization
-  try {
-    globalInitialization = compileSourceInitialization(
-      project.value.globalTrack.source,
-      {},
-      true,
-      signature,
-    )
-  } catch {
-    // Keep independently valid clips usable while an initialization source is being edited.
-    globalInitialization = undefined
-  }
-
-  for (const lane of project.value.instrumentLanes) {
-    let initialization
-    try {
-      initialization = compileLaneSourceInitialization(lane.source, globalInitialization, signature)
-    } catch {
-      initialization = undefined
-    }
-    const samples = drumSamplesForLane(lane)
-    for (const clip of lane.clips) {
-      try {
-        clip.length = sourceClipLength(
-          clip.source,
-          defaultBar,
-          samples,
-          initialization,
-          signature,
-          clip.start,
-          globalMeterChanges.value,
-        )
-      } catch {
-        // A clip may contain incomplete syntax while it is being edited. Isolate that
-        // failure so initialization changes still resize every other clip in the project.
-        clip.length = defaultBar
-      }
-    }
-  }
-})
 
 // History contains editable project data only: moving the playhead or selecting a clip
 // is not an edit. Fraction.reviver preserves rational beats without a JSON format change.
@@ -399,6 +266,55 @@ const restoreHistory = (redo = false) => {
   }
 }
 
+watch(
+  [project, previewRequest],
+  ([target, request], previous) => {
+    if (target !== previous?.[0]) {
+      previewCompiler.dispose()
+      lastClipNotes.value = new Map()
+      lastMeterChanges.value = undefined
+      previewReply.value = undefined
+    }
+    previewError.value = ''
+    // The input contains only score context and authored source, never derived lengths.
+    previewCompiler.run({ kind: 'daw', input: previewInput.value }, (reply) => {
+      if (target !== project.value || request !== previewRequest.value) return
+      if (reply.kind === 'error') {
+        previewError.value = reply.message
+        return
+      }
+      if (reply.kind !== 'daw') return
+      const result = reply.result
+      previewReply.value = { request, result }
+      if (result.meterChanges) lastMeterChanges.value = result.meterChanges.map(readTimeSignature)
+
+      const notes = new Map<string, readonly ScheduledLaneNote[]>()
+      const changed: { clip: SourceClip; length: Fraction }[] = []
+      for (const lane of target.instrumentLanes) {
+        for (const clip of lane.clips) {
+          const key = clipSourceKey(lane.id, clip.id)
+          const compiled = result.lanes[lane.id]?.clips[clip.id]
+          if (compiled?.length) {
+            const length = new Fraction(compiled.length)
+            if (length.compare(clip.length)) changed.push({ clip, length })
+            notes.set(key, compiled.notes)
+          } else {
+            const previous = lastClipNotes.value.get(key)
+            if (previous) notes.set(key, previous)
+          }
+        }
+      }
+      lastClipNotes.value = notes
+      if (changed.length) {
+        recordProject()
+        for (const { clip, length } of changed) clip.length = length
+        history.refresh(JSON.stringify(target))
+      }
+    })
+  },
+  { immediate: true },
+)
+
 const clearPlayTimer = () => {
   if (playTimer !== undefined) clearInterval(playTimer)
   playTimer = undefined
@@ -406,8 +322,7 @@ const clearPlayTimer = () => {
 
 const finishPlayback = () => {
   playing.value = false
-  playbackPending.value = false
-  soloClipKey.value = undefined
+  activePlan.value = undefined
   playhead.value = 0
   clearPlayTimer()
 }
@@ -449,11 +364,7 @@ const editGlobalSettings = () => {
   selectedLaneId.value = undefined
 }
 
-const startPlayback = async (
-  fromBeat: number,
-  playbackProject = project.value,
-  clipScope?: string,
-) => {
+const startPlayback = async (fromBeat: number, playbackProject = project.value) => {
   const requestId = ++playbackRequestId
   playbackPending.value = true
   playbackError.value = ''
@@ -463,7 +374,6 @@ const startPlayback = async (
       clearPlayTimer()
       playhead.value = fromBeat
       playing.value = true
-      soloClipKey.value = clipScope
       playTimer = setInterval(() => (playhead.value += 0.05), 25)
       return
     }
@@ -472,12 +382,12 @@ const startPlayback = async (
     audioEngine.addEventListener('ended', finishPlayback)
     if (audioEngine.context.state === 'suspended') await audioEngine.context.resume()
     if (requestId !== playbackRequestId) return
-    await audioEngine.play(playbackProject, fromBeat)
+    await audioEngine.play(playbackProject, fromBeat, { deriveClipLengths: true })
     if (requestId !== playbackRequestId) return
     clearPlayTimer()
     playhead.value = fromBeat
     playing.value = true
-    soloClipKey.value = clipScope
+    activePlan.value = audioEngine.playbackPlan
     playTimer = setInterval(() => {
       playhead.value = audioEngine?.positionBeats ?? playhead.value
     }, 25)
@@ -494,7 +404,7 @@ const pausePlayback = () => {
   playbackPending.value = false
   audioEngine?.stop()
   playing.value = false
-  soloClipKey.value = undefined
+  activePlan.value = undefined
   clearPlayTimer()
 }
 
@@ -514,11 +424,7 @@ const playSelectedClip = (relativeBeat = 0) => {
   const fromBeat = beatToNumber(selectedClip.value.start) + relativeBeat
   if (!soloSelectedClip.value) return startPlayback(fromBeat)
   const soloLane = { ...selectedLane.value, clips: [selectedClip.value] }
-  return startPlayback(
-    fromBeat,
-    { ...project.value, instrumentLanes: [soloLane] },
-    clipSourceKey(selectedLane.value.id, selectedClip.value.id),
-  )
+  return startPlayback(fromBeat, { ...project.value, instrumentLanes: [soloLane] })
 }
 
 const updateSoloSelectedClip = (solo: boolean) => {
@@ -533,11 +439,7 @@ const updateSoloSelectedClip = (solo: boolean) => {
   }
 
   const soloLane = { ...lane, clips: [clip] }
-  void startPlayback(
-    playhead.value,
-    { ...project.value, instrumentLanes: [soloLane] },
-    clipSourceKey(lane.id, clip.id),
-  )
+  void startPlayback(playhead.value, { ...project.value, instrumentLanes: [soloLane] })
 }
 
 const toggleLaneCollapse = (laneId: string) => {
@@ -634,7 +536,9 @@ const updateClipSource = (clip: SourceClip, source: string) => {
   clip.source = source
 }
 
-const clipSourceKey = (laneId: string, clipId: string) => `${laneId}\u0000${clipId}`
+function clipSourceKey(laneId: string, clipId: string) {
+  return `${laneId}\u0000${clipId}`
+}
 
 const updateClipSourceById = (source: string, sourceKey?: string) => {
   const clip = sourceKey
@@ -703,6 +607,7 @@ const renderProject = async () => {
       project.value,
       renderTailSeconds.value,
       audioEngine?.context.sampleRate,
+      { deriveClipLengths: true },
     )
     const url = URL.createObjectURL(blob)
     const anchor = document.createElement('a')
@@ -820,6 +725,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', measureClipInspector)
   workspaceResizeObserver?.disconnect()
   stopClipInspectorResize()
+  previewCompiler.cancel()
+  previewCompiler.dispose()
   pausePlayback()
   audioEngine?.dispose()
   audioEngine?.removeEventListener('ended', finishPlayback)
@@ -960,6 +867,7 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="projectLoadError" class="playback-error" role="alert">{{ projectLoadError }}</p>
     <p v-if="playbackError" class="playback-error" role="alert">{{ playbackError }}</p>
+    <p v-if="previewError" class="playback-error" role="alert">{{ previewError }}</p>
     <MixerView
       v-if="workspaceView === 'mixer'"
       :project="project"
@@ -981,7 +889,8 @@ onBeforeUnmount(() => {
         <div class="project-settings">
           <GlobalLane
             :track="project.globalTrack"
-            :diagnostics="globalSourceDiagnostics"
+            :diagnostics="currentPreview?.global.diagnostics"
+            :syntax-tokens="currentPreview?.global.tokens ?? []"
             :settings-open="globalSettingsOpen"
             :settings-target="laneSettingsInspector"
             @edit-settings="editGlobalSettings"
@@ -1003,7 +912,7 @@ onBeforeUnmount(() => {
           :end-beat="projectEndBeat"
           :playhead="playhead"
           :playing="playing"
-          :barlines="timelineBarlines"
+          :meter-changes="globalMeterChanges"
           @seek="seekPlayback"
         >
           <section
@@ -1014,9 +923,7 @@ onBeforeUnmount(() => {
             <DrumLane
               v-if="lane.kind === 'drum'"
               :lane="lane"
-              :global-source="project.globalTrack.source"
-              :time-signature="project.globalTrack.timeSignatureChanges[0]"
-              :time-signature-changes="globalMeterChanges"
+              :score-preview="lanePreviews.get(lane.id)"
               :selected-clip-id="selectedLaneId === lane.id ? selectedClipId : undefined"
               :pixels-per-beat="pixelsPerBeat"
               :scroll-left="scrollLeft"
@@ -1047,9 +954,7 @@ onBeforeUnmount(() => {
               <PitchedLane
                 :collapsed="collapsedLaneIds.has(lane.id)"
                 :lane="lane"
-                :global-source="project.globalTrack.source"
-                :time-signature="project.globalTrack.timeSignatureChanges[0]"
-                :time-signature-changes="globalMeterChanges"
+                :score-preview="lanePreviews.get(lane.id)"
                 :selected-clip-id="selectedLaneId === lane.id ? selectedClipId : undefined"
                 :pixels-per-beat="pixelsPerBeat"
                 :scroll-left="scrollLeft"
@@ -1118,9 +1023,10 @@ onBeforeUnmount(() => {
               : undefined
           "
           :drum-samples="selectedLane ? drumSamplesForLane(selectedLane) : undefined"
-          :diagnostics="selectedClipDiagnostics"
+          :diagnostics="selectedClipPreview?.diagnostics"
+          :syntax-tokens="selectedClipPreview?.tokens ?? []"
           :playing-ranges="selectedClipPlayingRanges"
-          :line-carets="selectedClipLineCarets"
+          :line-carets="selectedClipPreview?.lineCarets"
           :solo="soloSelectedClip"
           @update-source="updateClipSourceById"
           @delete="deleteSelectedClip"

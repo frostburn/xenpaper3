@@ -106,6 +106,32 @@ describe('snippet view', () => {
     expect(audio.dispose).toHaveBeenCalledOnce()
   })
 
+  it('stops playback on a committed edit and retains the previous preview for invalid source', async () => {
+    audio.resume.mockResolvedValue(undefined)
+    audio.play.mockResolvedValue(undefined)
+    const { wrapper } = await open()
+    const editor = wrapper.get('textarea[aria-label="Xenpaper snippet source"]')
+    await editor.setValue('C D')
+    await editor.trigger('blur')
+    await flushPromises()
+    expect(wrapper.get('.duration').text()).toBe('2 beats')
+    await wrapper.get('[aria-label="Play"]').trigger('click')
+    await flushPromises()
+
+    await editor.setValue('C D (')
+    await editor.trigger('blur')
+    await flushPromises()
+    expect(wrapper.get('.duration').text()).toBe('2 beats')
+    expect(editor.attributes('aria-invalid')).toBe('true')
+    expect(wrapper.get('.source-errors').text()).toBe('Line 1, column 6 · Unexpected end of input.')
+    expect(wrapper.get('.source-errors li').attributes('title')).toMatch(/^Expected /)
+    const play = wrapper.get<HTMLButtonElement>('[aria-label="Play"]')
+    expect(play.attributes('aria-pressed')).toBe('false')
+    expect(play.element.disabled).toBe(true)
+    expect(audio.stop).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
   it('plays through the snippet tempo path and restarts and stops', async () => {
     audio.resume.mockResolvedValue(undefined)
     audio.play.mockResolvedValue(undefined)

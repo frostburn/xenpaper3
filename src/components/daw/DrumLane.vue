@@ -8,6 +8,7 @@ import {
   parseDrumClipNotes,
 } from '../../daw/score'
 import type { SourceRange } from '../../daw/score'
+import type { LanePreview } from '../../live-score'
 import {
   beatToNumber,
   type ClipDisplayMode,
@@ -23,6 +24,7 @@ const props = defineProps<{
   globalSource?: string
   timeSignature?: { readonly numerator: number; readonly denominator: number }
   timeSignatureChanges?: readonly TimeSignatureChange[]
+  scorePreview?: LanePreview
   selectedClipId?: string
   pixelsPerBeat: number
   scrollLeft: number
@@ -135,6 +137,11 @@ const sampleLabelStyle = (index: number) => {
   }
 }
 const eventsByClip = computed(() => {
+  const compiled = props.scorePreview
+  if (compiled)
+    return Object.fromEntries(
+      props.lane.clips.map((clip) => [clip.id, compiled.clips[clip.id]?.notes ?? []]),
+    )
   let initialization
   try {
     const globalInitialization = compileSourceInitialization(
@@ -186,6 +193,7 @@ const eventsByClip = computed(() => {
     :display-mode="displayMode"
     :collapsed="collapsed"
     :playing-ranges-by-clip="playingRangesByClip"
+    :score-preview="scorePreview"
     :settings-open="settingsOpen"
     :settings-target="settingsTarget"
     :can-move-up="canMoveUp"

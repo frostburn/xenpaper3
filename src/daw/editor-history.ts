@@ -32,6 +32,11 @@ export class EditorHistory {
     this.merging = true
   }
 
+  /** Update derived data for the current edit without creating an undo step. */
+  refresh(snapshot: string) {
+    this.current = snapshot
+  }
+
   undo() {
     const snapshot = this.past.pop()
     if (snapshot === undefined) return

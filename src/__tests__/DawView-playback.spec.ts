@@ -2,11 +2,14 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import PitchedLane from '../components/daw/PitchedLane.vue'
 import DawView from '../views/DawView.vue'
+import { createPlaybackPlan, type PlaybackPlan } from '../daw/playback-plan'
+import type { DawProject } from '../daw/project'
 import { deferred } from './deferred'
 
 const controls = vi.hoisted(() => ({
   resume: vi.fn<() => Promise<void>>(),
   play: vi.fn<(_project: unknown, _fromBeat?: number) => Promise<void>>(),
+  plan: undefined as PlaybackPlan | undefined,
 }))
 
 vi.mock('../daw/audio-engine', () => ({
@@ -17,6 +20,9 @@ vi.mock('../daw/audio-engine', () => ({
     stop = vi.fn<() => void>()
     dispose = vi.fn<() => void>()
     positionBeats = 0
+    get playbackPlan() {
+      return controls.plan
+    }
   },
 }))
 
@@ -24,6 +30,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
   controls.resume.mockReset()
   controls.play.mockReset()
+  controls.plan = undefined
 })
 
 describe('DAW asynchronous playback controls', () => {
@@ -136,6 +143,57 @@ describe('DAW asynchronous playback controls', () => {
     await flushPromises()
 
     expect(wrapper.get('[aria-label="Play"]').attributes('aria-pressed')).toBe('false')
+    wrapper.unmount()
+  })
+
+  it('highlights from the sounding source snapshot and hides offsets after an edit', async () => {
+    vi.stubGlobal('AudioContext', class {})
+    controls.resume.mockResolvedValue(undefined)
+    controls.play.mockImplementation(async (project, fromBeat) => {
+      controls.plan = createPlaybackPlan(project as DawProject, fromBeat)
+    })
+    const wrapper = mount(DawView)
+    await wrapper.getComponent(PitchedLane).trigger('dblclick', { clientX: 0 })
+    const editor = wrapper.get('textarea[aria-label="Xenpaper clip source"]')
+    await editor.setValue('C D')
+    await editor.trigger('blur')
+    await wrapper.get('[aria-label="Play from clip start"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.source-editor [data-playing="true"]').text()).toBe('C')
+
+    await editor.setValue('# inserted line\nC D')
+    await editor.trigger('blur')
+    await flushPromises()
+    expect(wrapper.find('.source-editor [data-playing="true"]').exists()).toBe(false)
+    expect(wrapper.get('[aria-label="Play"]').attributes('aria-pressed')).toBe('true')
+    wrapper.unmount()
+  })
+
+  it('uses the moved clip position on the next Play and clears its stale highlight', async () => {
+    vi.stubGlobal('AudioContext', class {})
+    controls.resume.mockResolvedValue(undefined)
+    controls.play.mockImplementation(async (project, fromBeat) => {
+      controls.plan = createPlaybackPlan(project as DawProject, fromBeat)
+    })
+    const wrapper = mount(DawView)
+    const lane = wrapper.getComponent(PitchedLane)
+    await lane.trigger('dblclick', { clientX: 0 })
+    const play = wrapper.get('[aria-label="Play from clip start"]')
+    await play.trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.source-editor [data-playing="true"]').exists()).toBe(true)
+    expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(0)
+
+    lane.vm.$emit('move', lane.props('lane').clips[0]!, 4)
+    await flushPromises()
+    expect(controls.play).toHaveBeenCalledOnce()
+    expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(0)
+    expect(wrapper.find('.source-editor [data-playing="true"]').exists()).toBe(false)
+
+    await play.trigger('click')
+    await flushPromises()
+    expect(controls.play).toHaveBeenCalledTimes(2)
+    expect(controls.plan?.lanes[0]?.notes[0]?.startBeat).toBe(4)
     wrapper.unmount()
   })
 

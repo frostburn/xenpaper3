@@ -1,17 +1,16 @@
-import {
-  contextAt,
-  expandToBeatEvents,
-  evaluateProgramSemantics,
-  parse,
-  scoreTimelineContexts,
-} from 'xenpaper-lang'
+import { contextAt, evaluateProgramSemantics, scoreTimelineContexts } from 'xenpaper-lang'
 import {
   beat,
   createDefaultProject,
   parseDawProject,
   type PitchedInstrumentLane,
 } from './daw/project'
-import { compileLaneSourceInitialization, ENVELOPE_EXTENSIONS } from './daw/score'
+import {
+  compileClipSource,
+  compileLaneSourceInitialization,
+  ENVELOPE_EXTENSIONS,
+  ScoreSourceError,
+} from './daw/score'
 import type { PlaybackPlanOptions } from './daw/playback-plan'
 
 export const SNIPPET_PLAYBACK_OPTIONS: PlaybackPlanOptions = {
@@ -79,45 +78,58 @@ export const decodeSnippet = (hash: string): Snippet => {
 }
 
 /** Compile one clip and lift its tempo timeline into the shared playback model. */
-export const compileSnippet = (snippet: Snippet) => {
-  const initialization = compileLaneSourceInitialization(snippet.lane.source, {}, undefined, true)
+export const compileSnippet = (snippet: Snippet, expansionLimit?: number) => {
+  const initialization = compileLaneSourceInitialization(
+    snippet.lane.source,
+    {},
+    undefined,
+    true,
+    expansionLimit,
+  )
   const options = {
     initialization,
     directiveExtensions: ENVELOPE_EXTENSIONS,
     allowTempoDirective: true,
     tempo: contextAt(initialization, beat(0))?.tempo?.valueOf() ?? 120,
+    expansionLimit,
   }
-  const program = parse(snippet.source, { grammarSource: 'xenpaper:clip-source' })
-  const expanded = expandToBeatEvents(program, options)
-  if (!('score' in expanded))
-    throw new Error(expanded.diagnostics.map(({ message }) => message).join('\n'))
-  const evaluated = evaluateProgramSemantics(program, options)
-  const base = evaluateProgramSemantics({ ...program, body: [] }, options)
-  if (!('shape' in evaluated) || !('shape' in base) || !base.visitorContext)
-    throw new Error('Cannot compile snippet.')
-  const timeline = scoreTimelineContexts(evaluated.shape, base.visitorContext)
+  const { program, score, diagnostics } = compileClipSource(snippet.source, [], options)
+  if (!program || !score) throw new ScoreSourceError(diagnostics)
   const project = createDefaultProject()
   project.globalTrack.source = ''
   project.globalTrack.tempoChanges[0]!.bpm = options.tempo
-  const changes = new Map([[0, project.globalTrack.tempoChanges[0]!]])
-  timeline.changes.forEach(({ start, context }, index) => {
-    if (context.tempo)
-      changes.set(start.valueOf(), {
-        id: `snippet-tempo-${index}`,
-        beat: start,
-        bpm: context.tempo.valueOf(),
-      })
-  })
-  project.globalTrack.tempoChanges = [...changes.values()].sort((a, b) => a.beat.compare(b.beat))
+  // Beat events expose written tempo markers. Scores with tempo changes need the
+  // additional shape traversal to restore tempo when a musical scope ends.
+  const hasTempoChanges =
+    score.events.some((event) => event.kind === 'marker' && event.marker === 'tempo') ||
+    initialization.changes?.some(({ context }) => context.tempo?.valueOf() !== options.tempo)
+  if (hasTempoChanges) {
+    const evaluated = evaluateProgramSemantics(program, options)
+    if (!('shape' in evaluated)) throw new ScoreSourceError(evaluated.diagnostics)
+    const base = evaluateProgramSemantics({ ...program, body: [] }, options)
+    if (!('shape' in base) || !base.visitorContext) throw new ScoreSourceError(base.diagnostics)
+    const changes = new Map([[0, project.globalTrack.tempoChanges[0]!]])
+    scoreTimelineContexts(evaluated.shape, base.visitorContext).changes.forEach(
+      ({ start, context }, index) => {
+        if (context.tempo)
+          changes.set(start.valueOf(), {
+            id: `snippet-tempo-${index}`,
+            beat: start,
+            bpm: context.tempo.valueOf(),
+          })
+      },
+    )
+    project.globalTrack.tempoChanges = [...changes.values()].sort((a, b) => a.beat.compare(b.beat))
+  }
   const lane = project.instrumentLanes[0]! as PitchedInstrumentLane
   Object.assign(lane, snippet.lane)
   lane.clips = [
     {
       id: 'snippet',
       start: beat(0),
-      length: expanded.score.duration.n ? expanded.score.duration : beat(4),
+      length: score.duration.n ? score.duration : beat(4),
       source: snippet.source,
     },
   ]
-  return { project, score: expanded.score, diagnostics: expanded.diagnostics }
+  return { project, program, score, diagnostics, initialization }
 }
