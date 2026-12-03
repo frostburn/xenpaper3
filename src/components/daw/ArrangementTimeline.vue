@@ -116,7 +116,7 @@ const onScroll = () => {
 }
 const onWheel = (event: WheelEvent) => {
   if (event.ctrlKey || event.metaKey || event.altKey) return
-  if (!(event.target as Element).closest('.lane, .ruler, .native-scroll')) return
+  if ((event.target as Element).closest('input, select, textarea')) return
   const delta = event.shiftKey ? event.deltaY || event.deltaX : event.deltaX
   if (!delta) return // Ordinary vertical scrolling still scrolls the track list.
   const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewportWidth.value : 1
