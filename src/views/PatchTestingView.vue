@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { valueToCents } from 'xen-dev-utils'
 import {
   createPatch,
   registerMathWorklets,
@@ -8,6 +9,15 @@ import {
   type RuntimeOptions,
 } from '../../sw-patch'
 import TimeDomainVisualiser from '../components/TimeDomainVisualiser.vue'
+import ChipControls from '../components/ChipControls.vue'
+import {
+  CHIP_OSCILLATOR_LABELS,
+  CHIP_OSCILLATOR_TYPES,
+  DEFAULT_CHIP_SETTINGS,
+  isChipOscillatorType,
+  type ChipOscillatorType,
+} from '../patches/chip'
+import CHIP_PATCH from '../patches/chip.swpatch?raw'
 import BASS_PATCH from '../patches/adr-bass.swpatch?raw'
 import DEFAULT_PATCH from '../patches/default.swpatch?raw'
 import PING_PONG_DELAY_PATCH from '../patches/ping-pong-delay.swpatch?raw'
@@ -20,6 +30,7 @@ const softOscillatorTypes = ['triangle', 'sawtooth', 'square', 'parabolic'] as c
 type OscillatorType =
   | (typeof softOscillatorTypes)[number]
   | (typeof standardOscillatorTypes)[number]
+  | ChipOscillatorType
 
 // Dummy audio code just to get something going
 const ctx = new AudioContext({ latencyHint: 'interactive' })
@@ -38,15 +49,28 @@ let synth: PlayableSynthPatch | undefined
 let activeSynthPatch: SynthPatch
 const synthPatchModel = ref<SynthPatch>('bass')
 const oscillatorTypeModel = ref<OscillatorType>('sawtooth')
+const chipSettings = ref({ ...DEFAULT_CHIP_SETTINGS })
+const chipWaveform = ref<ChipOscillatorType>('pulse')
 const oscillatorTypeOptions = computed<readonly OscillatorType[]>(() =>
-  synthPatchModel.value === 'soft' ? softOscillatorTypes : standardOscillatorTypes,
+  synthPatchModel.value === 'chip'
+    ? CHIP_OSCILLATOR_TYPES
+    : synthPatchModel.value === 'soft'
+      ? softOscillatorTypes
+      : standardOscillatorTypes,
 )
 const retiredSynths = new Map<PlayableSynthPatch, ReturnType<typeof setTimeout>>()
 
 watch(synthPatchModel, () => {
+  if (synthPatchModel.value === 'chip') {
+    wetModel.value = '0'
+    oscillatorTypeModel.value = chipWaveform.value
+  }
   if (!oscillatorTypeOptions.value.includes(oscillatorTypeModel.value)) {
     oscillatorTypeModel.value = oscillatorTypeOptions.value[0]!
   }
+})
+watch(oscillatorTypeModel, (type) => {
+  if (synthPatchModel.value === 'chip' && isChipOscillatorType(type)) chipWaveform.value = type
 })
 
 const synthPatches = {
@@ -55,12 +79,13 @@ const synthPatches = {
   ptolemy: PTOLEMY_PATCH,
   softsaw: SOFTSAW_PATCH,
   soft: SOFT_NATIVE_PATCH,
+  chip: CHIP_PATCH,
 } as const satisfies Record<string, string>
 type SynthPatch = keyof typeof synthPatches
 
 const createSynth = (patch: SynthPatch, oscillatorType: OscillatorType) =>
   createPatch(synthPatches[patch], ctx, {
-    config: { oscillatorType },
+    config: { ...(patch === 'chip' ? chipSettings.value : {}), oscillatorType },
   } as RuntimeOptions) as PlayableSynthPatch
 
 const retireSynth = (oldSynth: PlayableSynthPatch, after: number) => {
@@ -77,6 +102,7 @@ const retireSynth = (oldSynth: PlayableSynthPatch, after: number) => {
 }
 
 const selectSynth = (patch: SynthPatch, oscillatorType: OscillatorType) => {
+  stopComparison()
   const oldSynth = synth
   const notesEnd = oldSynth ? releaseAllNotes() : ctx.currentTime
   synth = createSynth(patch, oscillatorType)
@@ -140,19 +166,28 @@ const releaseAllNotes = () => {
   return notesEnd
 }
 
-watch([synthPatchModel, oscillatorTypeModel], async ([patch, oscillatorType]) => {
-  const ready = await patchesReady
-  if (
-    !ready ||
-    !mounted ||
-    patch !== synthPatchModel.value ||
-    oscillatorType !== oscillatorTypeModel.value
-  )
-    return
-  selectSynth(patch, oscillatorType)
-})
+watch(
+  [synthPatchModel, oscillatorTypeModel, chipSettings],
+  async ([patch, oscillatorType, settings]) => {
+    const ready = await patchesReady
+    if (
+      !ready ||
+      !mounted ||
+      patch !== synthPatchModel.value ||
+      oscillatorType !== oscillatorTypeModel.value ||
+      settings !== chipSettings.value
+    )
+      return
+    selectSynth(patch, oscillatorType)
+  },
+)
 
 const handleKeyDown = (e: KeyboardEvent) => {
+  if (
+    e.target instanceof HTMLElement &&
+    (e.target.isContentEditable || /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(e.target.tagName))
+  )
+    return
   if (noteOffs.has(e.keyCode) || pendingNotes.has(e.keyCode)) return
 
   if (ctx.state === 'suspended') void ctx.resume()
@@ -169,22 +204,98 @@ const handleKeyDown = (e: KeyboardEvent) => {
       ctx.currentTime + inputDelay,
       pitch,
       velocity,
-      0.01,
-      0.5,
+      activeSynthPatch === 'chip' ? 0 : 0.01,
+      activeSynthPatch === 'chip' ? 0.12 : 0.5,
     ]
     // The stock patch takes sustain before release, while the bass patch takes
     // release and its filter Q signal. Keeping the calls distinct prevents an
     // AudioNode from being interpreted as the default patch's release duration.
     const off =
-      activeSynthPatch !== 'bass'
-        ? synth!.on(...commonArgs, 0.7, 0.1)
-        : synth!.on(...commonArgs, 0.1, Q)
+      activeSynthPatch === 'chip'
+        ? synth!.on(...commonArgs, 0.6, 0.04)
+        : activeSynthPatch !== 'bass'
+          ? synth!.on(...commonArgs, 0.7, 0.1)
+          : synth!.on(...commonArgs, 0.1, Q)
     noteOffs.set(e.keyCode, [off, pitch])
   })
 }
 
 const handleKeyUp = (e: KeyboardEvent) => {
   releaseNote(e.keyCode)
+}
+
+const comparisonModel = ref<'31edo' | 'ji'>('31edo')
+const comparisonPlaying = ref(false)
+const comparisonError = ref('')
+let comparisonGeneration = 0
+let comparison:
+  | {
+      patch: PlayableSynthPatch
+      pitches: ConstantSourceNode[]
+      output: GainNode
+      timer: ReturnType<typeof setTimeout>
+    }
+  | undefined
+
+function stopComparison() {
+  comparisonGeneration++
+  comparisonPlaying.value = false
+  if (!comparison) return
+  clearTimeout(comparison.timer)
+  comparison.output.disconnect()
+  comparison.patch.dispose()
+  for (const pitch of comparison.pitches) pitch.stop()
+  comparison = undefined
+}
+
+async function playComparison() {
+  stopComparison()
+  const generation = comparisonGeneration
+  comparisonError.value = ''
+  let patch: PlayableSynthPatch | undefined
+  let comparisonOutput: GainNode | undefined
+  const pitches: ConstantSourceNode[] = []
+  try {
+    if (ctx.state === 'suspended') await ctx.resume()
+    const ready = await patchesReady
+    if (!ready || !mounted || generation !== comparisonGeneration) return
+    patch = createSynth('chip', oscillatorTypeModel.value)
+    await patch.ready
+    if (!mounted || generation !== comparisonGeneration) {
+      patch.dispose()
+      return
+    }
+    comparisonOutput = new GainNode(ctx, { gain: 0.35 })
+    comparisonOutput.connect(delay)
+    const start = ctx.currentTime + inputDelay
+    const chord = comparisonModel.value === 'ji'
+    const offsets = chord
+      ? [1, 5 / 4, 3 / 2, 7 / 4].map(valueToCents)
+      : [0, 5, 10, 13, 18, 23, 28, 31].map((step) => (step * 1200) / 31)
+    let end = start
+    for (const [index, offset] of offsets.entries()) {
+      const when = start + (chord ? 0 : index * 0.25)
+      const pitch = new ConstantSourceNode(ctx, { offset: offset - 1200 })
+      pitch.start(when)
+      pitches.push(pitch)
+      const off = patch.on(comparisonOutput, when, pitch, 0.8, 0, 0.12, 0.65, 0.04)
+      const cutoff = off(when + (chord ? 2 : 0.2))
+      pitch.stop(cutoff)
+      end = Math.max(end, cutoff)
+    }
+    comparisonPlaying.value = true
+    comparison = {
+      patch,
+      pitches,
+      output: comparisonOutput,
+      timer: setTimeout(stopComparison, Math.max(0, (end - ctx.currentTime) * 1000)),
+    }
+  } catch (error) {
+    comparisonOutput?.disconnect()
+    patch?.dispose()
+    for (const pitch of pitches) pitch.stop()
+    comparisonError.value = error instanceof Error ? error.message : String(error)
+  }
 }
 
 const handleVisibilityChange = () => {
@@ -200,6 +311,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false
+  stopComparison()
   window.removeEventListener('keydown', handleKeyDown)
   window.removeEventListener('keyup', handleKeyUp)
   window.removeEventListener('blur', releaseAllNotes)
@@ -224,13 +336,37 @@ onUnmounted(() => {
     <option value="ptolemy">Ptolemy</option>
     <option value="softsaw">Softsaw</option>
     <option value="soft">Native Soft</option>
+    <option value="chip">Chip</option>
   </select>
   <label for="oscillator-type">Oscillator type</label>
   <select id="oscillator-type" v-model="oscillatorTypeModel">
     <option v-for="type in oscillatorTypeOptions" :key="type" :value="type">
-      {{ type.charAt(0).toUpperCase() + type.slice(1) }}
+      {{
+        synthPatchModel === 'chip' && isChipOscillatorType(type)
+          ? CHIP_OSCILLATOR_LABELS[type]
+          : type.charAt(0).toUpperCase() + type.slice(1)
+      }}
     </option>
   </select>
+  <section v-if="synthPatchModel === 'chip'" aria-label="Chip comparison">
+    <ChipControls
+      v-if="isChipOscillatorType(oscillatorTypeModel)"
+      v-model="chipSettings"
+      :oscillator-type="oscillatorTypeModel"
+      id-prefix="chip"
+    />
+    <label for="chip-example">Example</label>
+    <select id="chip-example" v-model="comparisonModel">
+      <option value="31edo">31-EDO scale</option>
+      <option value="ji">4:5:6:7 chord</option>
+    </select>
+    <button type="button" @click="playComparison">Play example</button>
+    <button type="button" :disabled="!comparisonPlaying" @click="stopComparison">
+      Stop example
+    </button>
+    <p v-if="comparisonError" role="alert">{{ comparisonError }}</p>
+    <p>Computer keyboard: 11 equal divisions per octave.</p>
+  </section>
   <label for="delay-time">Delay time</label>
   <input id="delay-time" type="range" v-model="delayTimeModel" min="0" max="2" step="any" />
   <label for="feedback">Feedback</label>
@@ -249,4 +385,9 @@ onUnmounted(() => {
   />
 </template>
 
-<style scoped></style>
+<style scoped>
+canvas {
+  max-width: 100%;
+  height: auto;
+}
+</style>

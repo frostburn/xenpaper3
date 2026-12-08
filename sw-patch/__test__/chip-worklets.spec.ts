@@ -1,0 +1,158 @@
+import { describe, expect, it, vi } from 'vitest'
+import { centsToValue, valueToCents } from 'xen-dev-utils'
+import { chipTimerFrequency } from '../chip'
+import { WORKLET_SOURCE } from '../worklets/source'
+
+interface Processor {
+  port: { postMessage(data: unknown): void }
+  process(
+    inputs: Float32Array[][],
+    outputs: Float32Array[][],
+    parameters?: Record<string, Float32Array>,
+  ): boolean
+}
+type ProcessorConstructor = new (options: AudioWorkletNodeOptions) => Processor
+
+function createProcessor(name: string, processorOptions = {}, sampleRate = 48000) {
+  const processors = new Map<string, ProcessorConstructor>()
+  new Function(
+    'AudioWorkletProcessor',
+    'registerProcessor',
+    'sampleRate',
+    'currentTime',
+    WORKLET_SOURCE,
+  )(
+    class {
+      port = { postMessage: vi.fn<(data: unknown) => void>() }
+    },
+    (key: string, processor: ProcessorConstructor) => processors.set(key, processor),
+    sampleRate,
+    0,
+  )
+  return new (processors.get(`sw-patch-chip-${name}`)!)({ processorOptions })
+}
+
+function renderEnvelope(
+  processor: Processor,
+  length: number,
+  gate = Float32Array.of(1),
+  startTime = Float32Array.of(0),
+  stopped = Float32Array.of(0),
+) {
+  const result = new Float32Array(length)
+  processor.process([], [[result]], { gate, startTime, stopped })
+  return result
+}
+
+describe('chip pitch worklet', () => {
+  it.each([44100, 48000])('preserves arbitrary detune and glides at %i Hz', (sampleRate) => {
+    const pitch = createProcessor('pitch', { mode: 'exact' }, sampleRate)
+    const input = Float32Array.from({ length: 273 }, (_, index) => -1371.3 + index * 0.73)
+    const output = new Float32Array(input.length)
+    pitch.process([[input]], [[output]])
+    expect(output).toEqual(input)
+  })
+
+  it('uses the same timer formula as the UI across fractional pitch changes', () => {
+    const pitch = createProcessor('pitch', { mode: 'timer', clockRate: 111860.8125 })
+    const input = Float32Array.of(-6000, -1173.2, 0, 38.71, 701.955, 4817.3)
+    const output = new Float32Array(input.length)
+    pitch.process([[input]], [[output]])
+    const expected = Float32Array.from(input, (detune) =>
+      valueToCents(chipTimerFrequency(440 * centsToValue(detune)) / 440),
+    )
+    expect(output).toEqual(expected)
+  })
+})
+
+describe('clocked chip envelope', () => {
+  it('updates 16-level gain only at its own clock ticks', () => {
+    const sampleRate = 48000
+    const rate = 240
+    const env = createProcessor(
+      'envelope',
+      {
+        attack: 0.05,
+        decay: 0.05,
+        sustain: 0.5,
+        rate,
+        velocity: 0.8,
+      },
+      sampleRate,
+    )
+    const output = renderEnvelope(env, 6000)
+    for (let frame = 1; frame < output.length; frame += 1) {
+      if (output[frame] !== output[frame - 1]) expect(frame % (sampleRate / rate)).toBe(0)
+      expect((output[frame]! / 0.8) * 15).toBeCloseTo(Math.round((output[frame]! / 0.8) * 15), 5)
+    }
+    expect(output[0]).toBe(0)
+    expect(output[2400]).toBeCloseTo(0.8)
+    expect(output[5999]).toBeCloseTo((0.8 * 8) / 15)
+  })
+
+  it('keeps a fractional clock phase across irregular render blocks', () => {
+    const options = { attack: 0.043, decay: 0.079, sustain: 0.4, rate: 73, release: 0.037 }
+    const whole = createProcessor('envelope', options, 44100)
+    const split = createProcessor('envelope', options, 44100)
+    const length = 14000
+    const gate = Float32Array.from({ length }, (_, frame) => (frame < 11003 ? 1 : 0))
+    const expected = renderEnvelope(whole, length, gate)
+    const actual = new Float32Array(length)
+    const widths = [128, 37, 91, 511]
+    let frame = 0
+    let block = 0
+    while (frame < length) {
+      const end = Math.min(length, frame + widths[block++ % widths.length]!)
+      actual.set(renderEnvelope(split, end - frame, gate.subarray(frame, end)), frame)
+      frame = end
+    }
+    expect(actual).toEqual(expected)
+  })
+
+  it.each(['linear', 'db'])('releases from the held level during attack with %s gain', (curve) => {
+    const env = createProcessor('envelope', { attack: 0.2, release: 0.1, rate: 60, curve })
+    const off = 4700
+    const output = renderEnvelope(
+      env,
+      11000,
+      Float32Array.from({ length: 11000 }, (_, frame) => (frame < off ? 1 : 0)),
+    )
+    expect(output[off]).toBe(output[off - 1])
+    expect(output[off]!).toBeGreaterThan(0)
+    for (let frame = off; frame < output.length; frame += 1) {
+      expect(output[frame]!).toBeLessThanOrEqual(output[frame - 1]!)
+    }
+    expect(output[output.length - 1]).toBe(0)
+  })
+
+  it('handles zero attack and zero release at the scheduled audio samples', () => {
+    const env = createProcessor('envelope', { attack: 0, decay: 1, release: 0, rate: 60 })
+    const output = renderEnvelope(
+      env,
+      10,
+      Float32Array.of(1, 1, 1, 1, 1, 1, 1, 0, 0, 0),
+      Float32Array.of(-1, -1, -1, 0, 0, 0, 0, 0, 0, 0),
+    )
+    expect(output).toEqual(Float32Array.of(0, 0, 0, 1, 1, 1, 1, 0, 0, 0))
+  })
+
+  it('uses a 2 dB ladder above silence, with velocity outside the ladder', () => {
+    const env = createProcessor('envelope', {
+      attack: 0,
+      decay: 0,
+      sustain: 14 / 15,
+      velocity: 0.5,
+      curve: 'db',
+    })
+    expect(renderEnvelope(env, 1)[0]).toBeCloseTo(0.5 * 10 ** (-2 / 20), 7)
+  })
+
+  it('finishes at the scheduled stop and reports ended once', () => {
+    const env = createProcessor('envelope', { attack: 0, decay: 1 })
+    const output = renderEnvelope(env, 4, undefined, undefined, Float32Array.of(0, 0, 1, 1))
+    expect(output).toEqual(Float32Array.of(1, 1, 0, 0))
+    expect(env.port.postMessage).toHaveBeenCalledExactlyOnceWith('ended')
+    expect(env.process([], [[new Float32Array(2)]], {})).toBe(false)
+    expect(env.port.postMessage).toHaveBeenCalledOnce()
+  })
+})

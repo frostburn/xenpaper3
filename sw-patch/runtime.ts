@@ -1,6 +1,12 @@
 import { parse } from './parser.generated.js'
 import { AperiodicOscillator, UnisonOscillator } from 'aperiodic-oscillator'
 import { createAperiodicTimbres, createPeriodicTimbres } from './timbre.js'
+import {
+  CHIP_OSCILLATOR_TYPES,
+  CHIP_PULSE_DUTIES,
+  getChipPeriodicWave,
+  type ChipOscillatorType,
+} from './chip.js'
 import { MULTI_MATH_FUNCTIONS, UNARY_MATH_FUNCTIONS, WORKLET_SOURCE } from './worklets/source.js'
 import type {
   Argument,
@@ -604,8 +610,15 @@ export class PatchRuntime {
     return node
   }
 
-  private createMathWorklet(name: string, numberOfInputs = 1): AudioWorkletNode {
-    const node = new AudioWorkletNode(this.context, name, { numberOfInputs })
+  private createMathWorklet(
+    name: string,
+    numberOfInputs = 1,
+    processorOptions?: AudioWorkletNodeOptions['processorOptions'],
+  ): AudioWorkletNode {
+    const node = new AudioWorkletNode(this.context, name, {
+      numberOfInputs,
+      ...(processorOptions ? { processorOptions } : {}),
+    })
     this.registerCleanup(() => node.port.postMessage('stop'))
     return node
   }
@@ -638,6 +651,23 @@ export class PatchRuntime {
       this.root.set(`${kind}Node`, (...args: unknown[]) => this.makeNode(kind, args))
     }
     this.root.set('PeriodicWave', (...args: unknown[]) => this.makePeriodicWave(args))
+    this.root.set('ChipOscillatorNode', (options?: Record<string, unknown>) =>
+      this.createChipOscillator(options),
+    )
+    this.root.set('ChipPitchNode', (options?: Record<string, unknown>) => {
+      const mode = options?.mode ?? 'exact'
+      const clockRate = Number(options?.clockRate ?? 111860.8125)
+      if (mode !== 'exact' && mode !== 'timer') {
+        throw new RangeError(`Unknown chip tuning mode: ${String(mode)}`)
+      }
+      if (!Number.isFinite(clockRate) || clockRate <= 0) {
+        throw new RangeError('ChipPitchNode clockRate must be positive and finite')
+      }
+      return this.createMathWorklet('sw-patch-chip-pitch', 1, { mode, clockRate })
+    })
+    this.root.set('ChipEnvelopeNode', (...args: unknown[]) =>
+      this.createUtilitySource('sw-patch-chip-envelope', args),
+    )
     this.root.set('timbres', createPeriodicTimbres(this.context))
     this.root.set('aperiodicTimbres', createAperiodicTimbres(this.context))
     // These aperiodic-oscillator implementations may not be compatible with older Safari,
@@ -718,10 +748,41 @@ export class PatchRuntime {
         interpolation: options.interpolation ?? 'constant',
       }
     }
+    if (name === 'sw-patch-chip-envelope') {
+      const values = {
+        attack: Number(options.attack ?? 0),
+        decay: Number(options.decay ?? 0.12),
+        sustain: Number(options.sustain ?? 0.5),
+        release: Number(options.release ?? 0.04),
+        velocity: Number(options.velocity ?? 1),
+        rate: Number(options.rate ?? 240),
+        curve: options.curve ?? 'linear',
+      }
+      for (const key of ['attack', 'decay', 'release'] as const) {
+        if (!Number.isFinite(values[key]) || values[key] < 0) {
+          throw new RangeError(`ChipEnvelopeNode ${key} must be finite and nonnegative`)
+        }
+      }
+      if (!Number.isFinite(values.sustain) || values.sustain < 0 || values.sustain > 1) {
+        throw new RangeError('ChipEnvelopeNode sustain must be between 0 and 1')
+      }
+      if (!Number.isFinite(values.velocity) || values.velocity < 0) {
+        throw new RangeError('ChipEnvelopeNode velocity must be finite and nonnegative')
+      }
+      if (!Number.isFinite(values.rate) || values.rate < 1 || values.rate > 2000) {
+        throw new RangeError('ChipEnvelopeNode rate must be between 1 and 2000 Hz')
+      }
+      if (values.curve !== 'linear' && values.curve !== 'db') {
+        throw new RangeError(`Unknown chip volume curve: ${String(values.curve)}`)
+      }
+      nodeOptions.outputChannelCount = [1]
+      nodeOptions.processorOptions = values
+    }
     const node = new AudioWorkletNode(this.context, name, nodeOptions)
     const frequency = node.parameters?.get('frequency')
     const detune = node.parameters?.get('detune')
     const bite = node.parameters?.get('bite')
+    const gate = node.parameters?.get('gate')
     if (frequency && options.frequency !== undefined) frequency.value = Number(options.frequency)
     if (detune && options.detune !== undefined) detune.value = Number(options.detune)
     if (bite && options.bite !== undefined) bite.value = Number(options.bite)
@@ -747,6 +808,7 @@ export class PatchRuntime {
       ...(frequency ? { frequency: { value: frequency } } : {}),
       ...(detune ? { detune: { value: detune } } : {}),
       ...(bite ? { bite: { value: bite } } : {}),
+      ...(gate ? { gate: { value: gate } } : {}),
     })
     let cleanup = () => {}
     node.port.onmessage = ({ data }) => {
@@ -759,6 +821,37 @@ export class PatchRuntime {
       stop()
     })
     return node
+  }
+
+  private createChipOscillator(options: Record<string, unknown> = {}): OscillatorNode {
+    const type = options.type ?? 'pulse'
+    const duty = Number(options.duty ?? 0.25)
+    if (typeof type !== 'string' || !CHIP_OSCILLATOR_TYPES.includes(type as ChipOscillatorType)) {
+      throw new RangeError(`Unknown chip oscillator type: ${String(type)}`)
+    }
+    if (!(CHIP_PULSE_DUTIES as readonly number[]).includes(duty)) {
+      throw new RangeError('ChipOscillatorNode duty must be 0.125, 0.25, 0.5 or 0.75')
+    }
+    const oscillator = this.makeNode('Oscillator', [
+      {
+        periodicWave: getChipPeriodicWave(this.context, type as ChipOscillatorType, duty),
+        frequency: options.frequency ?? 440,
+        detune: options.detune ?? 0,
+      },
+    ]) as OscillatorNode
+    let cleanup = () => {}
+    cleanup = this.registerCleanup(() => {
+      oscillator.removeEventListener('ended', cleanup)
+      try {
+        oscillator.stop()
+      } catch (error) {
+        // A patch may fail before start() or be disposed after the source ended.
+        if (!(error instanceof Error) || error.name !== 'InvalidStateError') throw error
+      }
+      oscillator.disconnect()
+    })
+    oscillator.addEventListener('ended', cleanup, { once: true })
+    return oscillator
   }
 
   /**

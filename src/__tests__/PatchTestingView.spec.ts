@@ -10,6 +10,7 @@ type MockGainNode = {
 class MockGainNodeConstructor {
   gain = {}
   connect = vi.fn<(to: AudioNode) => MockGainNodeConstructor>(() => this)
+  disconnect = vi.fn()
 }
 
 class MockAnalyserNodeConstructor {
@@ -30,12 +31,14 @@ const { createPatch, effectConnect, registerMathWorklets, synthDisposes, synthOn
   }),
 )
 
-vi.mock('../../sw-patch', () => ({
+vi.mock('../../sw-patch', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../sw-patch')>()),
   createPatch,
   registerMathWorklets,
 }))
 
 import PatchTestingView from '../views/PatchTestingView.vue'
+import { DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 
 const contexts: MockAudioContext[] = []
 const sources: MockConstantSourceNode[] = []
@@ -68,10 +71,12 @@ class MockConstantSourceNode {
   start = vi.fn<() => void>()
   stop = vi.fn<(when?: number) => void>()
   offset = {
+    value: 0,
     setTargetAtTime: vi.fn<(value: number, startTime: number, timeConstant: number) => void>(),
   }
 
-  constructor() {
+  constructor(_context: MockAudioContext, options?: ConstantSourceOptions) {
+    this.offset.value = options?.offset ?? 1
     sources.push(this)
   }
 }
@@ -102,6 +107,55 @@ beforeEach(() => {
 })
 
 describe('PatchTestingView', () => {
+  it('auditions exact 31-EDO notes and cancels playback when Chip settings change', async () => {
+    const wrapper = mount(PatchTestingView)
+    await flushPromises()
+    await wrapper.get('#synth-patch').setValue('chip')
+    await flushPromises()
+    expect(
+      wrapper.findAll('#oscillator-type option').map((option) => option.attributes('value')),
+    ).toEqual(['pulse', 'triangle', 'sawtooth', 'noise-93', 'noise-127'])
+    expect(wrapper.get('#wet').element).toHaveProperty('value', '0')
+    expect(createPatch.mock.lastCall?.[2]).toEqual({
+      config: { ...DEFAULT_CHIP_SETTINGS, oscillatorType: 'pulse' },
+    })
+
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(synthOn).toHaveBeenCalledTimes(8)
+    expect(sources.slice(4).map((source) => source.offset.value)).toEqual(
+      [0, 5, 10, 13, 18, 23, 28, 31].map((step) => (step * 1200) / 31 - 1200),
+    )
+    expect(synthOn.mock.calls[0]?.slice(4)).toEqual([0, 0.12, 0.65, 0.04])
+    const playingPatch = synthDisposes[synthDisposes.length - 1]!
+    await wrapper.get('#chip-tuning').setValue('timer')
+    await flushPromises()
+    expect(playingPatch).toHaveBeenCalledOnce()
+    expect(wrapper.findAll('button')[1]!.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[aria-label="Timer pitch comparison"]').text()).toContain('440 Hz')
+    wrapper.unmount()
+  })
+
+  it('uses the 4:5:6:7 ratios and stops example voices on unmount', async () => {
+    const wrapper = mount(PatchTestingView)
+    await flushPromises()
+    await wrapper.get('#synth-patch').setValue('chip')
+    await flushPromises()
+    await wrapper.get('#chip-example').setValue('ji')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(synthOn).toHaveBeenCalledTimes(4)
+    expect(synthOn.mock.calls.map((call) => call[1])).toEqual([1.01, 1.01, 1.01, 1.01])
+    const pitches = sources.slice(4)
+    for (const [index, ratio] of [1, 5 / 4, 3 / 2, 7 / 4].entries()) {
+      expect(2 ** ((pitches[index]!.offset.value + 1200) / 1200)).toBeCloseTo(ratio, 10)
+    }
+    const playingPatch = synthDisposes[synthDisposes.length - 1]!
+    wrapper.unmount()
+    expect(playingPatch).toHaveBeenCalledOnce()
+    expect(pitches.every((pitch) => pitch.stop.mock.calls.length === 2)).toBe(true)
+  })
+
   it('mounts and renders properly', () => {
     const wrapper = mount(PatchTestingView)
     expect(wrapper.text()).toContain('sw-patch testing')

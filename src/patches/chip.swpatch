@@ -1,0 +1,53 @@
+config oscillatorType: string = 'pulse'
+config duty: number = 0.25
+config tuning: string = 'exact'
+config clockRate: number = 111860.8125
+config envelopeRate: number = 240
+config volumeCurve: string = 'linear'
+config outputFilter: boolean = true
+
+fn on(
+    destination: AudioNode,
+    start: Instant,
+    pitch: AudioSignal<Pitch>,
+    velocity: Level,
+    attack: Duration = 0ms,
+    decay: Duration = 120ms,
+    sustain: Level = 50%,
+    release: Duration = 40ms,
+):
+    osc = ChipOscillatorNode(type = oscillatorType, duty = duty)
+    until osc:ended:
+        envelope = ChipEnvelopeNode(
+            attack = attack,
+            decay = decay,
+            sustain = sustain,
+            release = release,
+            velocity = velocity,
+            rate = envelopeRate,
+            curve = volumeCurve,
+        )
+        amplitude = GainNode(gain = 0)
+        headroom = GainNode(gain = 0.5)
+        if tuning == 'exact':
+            pitch -> osc.detune
+        else:
+            tuningMap = ChipPitchNode(mode = tuning, clockRate = clockRate)
+            pitch -> tuningMap -> osc.detune
+        envelope -> amplitude.gain
+        if outputFilter:
+            highpass = BiquadFilterNode(type = 'highpass', frequency = 40Hz, Q = -3.010299956639812)
+            lowpass = BiquadFilterNode(type = 'lowpass', frequency = min(12000, context.sampleRate * 0.45), Q = -3.010299956639812)
+            osc -> amplitude -> headroom -> highpass -> lowpass -> destination
+        else:
+            osc -> amplitude -> headroom -> destination
+
+    osc.start(start)
+    envelope.start(start)
+
+    ret once fn off(end: Instant):
+        @(end) envelope.gate = 0
+        cutOff = end + release + 1s / envelopeRate + 50ms
+        envelope.stop(cutOff)
+        osc.stop(cutOff)
+        ret cutOff

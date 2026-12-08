@@ -12,6 +12,8 @@ import { isAppleWebKit } from '../browser'
 import DEFAULT_PATCH_SOURCE from '../patches/default.swpatch?raw'
 import UNISON_PATCH_SOURCE from '../patches/unison.swpatch?raw'
 import DRIVEN_NOISE_PATCH_SOURCE from '../patches/driven-noise.swpatch?raw'
+import CHIP_PATCH_SOURCE from '../patches/chip.swpatch?raw'
+import { DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 import DRUMKIT_PATCH_SOURCE from '../patches/drumkit.swpatch?raw'
 import PING_PONG_DELAY_PATCH_SOURCE from '../patches/ping-pong-delay.swpatch?raw'
 import type { PlaybackLane, PlaybackPlan } from './playback-plan'
@@ -56,11 +58,13 @@ const defaultPatchSource = (source: string): string =>
       ? UNISON_PATCH_SOURCE
       : source === 'driven-noise'
         ? DRIVEN_NOISE_PATCH_SOURCE
-        : source === 'drumkit'
-          ? DRUMKIT_PATCH_SOURCE
-          : source === 'ping-pong-delay'
-            ? PING_PONG_DELAY_PATCH_SOURCE
-            : source
+        : source === 'chip'
+          ? CHIP_PATCH_SOURCE
+          : source === 'drumkit'
+            ? DRUMKIT_PATCH_SOURCE
+            : source === 'ping-pong-delay'
+              ? PING_PONG_DELAY_PATCH_SOURCE
+              : source
 
 const requirePlayableSynth = (patch: SynthPatch, lane: PlaybackLane): PlayableSynthPatch => {
   if (typeof (patch as Partial<PlayableSynthPatch>).on === 'function')
@@ -372,10 +376,16 @@ export class WebAudioPlaybackSession {
                     color: lane.instrument.color ?? 'white',
                     interpolation: lane.instrument.interpolation ?? 'constant',
                   }
-                : {
-                    oscillatorType: lane.instrument.oscillatorType,
-                    aperiodic: isAperiodicTimbre(lane.instrument.oscillatorType),
-                  },
+                : lane.instrument.patchPreset === 'chip'
+                  ? {
+                      ...DEFAULT_CHIP_SETTINGS,
+                      ...lane.instrument.chip,
+                      oscillatorType: lane.instrument.oscillatorType,
+                    }
+                  : {
+                      oscillatorType: lane.instrument.oscillatorType,
+                      aperiodic: isAperiodicTimbre(lane.instrument.oscillatorType),
+                    },
         },
       )
       const synth = requirePlayableSynth(patch, lane)

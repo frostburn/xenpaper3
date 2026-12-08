@@ -150,6 +150,14 @@ Utility sources schedule their start and stop on the audio clock, including duri
 offline WAV rendering. Calling `stop()` again before the source ends replaces its
 scheduled stop time.
 
+`ChipOscillatorNode(type = 'pulse', duty = 0.25)` produces band-limited chip
+waveforms at arbitrary pitches. `ChipPitchNode(mode = 'exact')` optionally maps
+detune onto an independent virtual timer grid, and `ChipEnvelopeNode()` provides
+a clocked 16-level ADSR. The bundled **Chip** instrument is available in the DAW
+and `/patch-testing`, with 31-EDO and just-intonation audition examples. See
+[Chip synthesis](CHIP.md) for node options, signal construction, and comparison
+with the cycle-aligned Retro proposal.
+
 Comparisons involving an audio signal (`<`, `>`, `<=`, `>=`, `==`, and `!=`)
 produce a signal whose samples are `0` or `1`. The `%` operator also works at
 audio rate and, for both signals and scalars, follows Python's modulo convention

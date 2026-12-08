@@ -5,6 +5,7 @@ import { DawAudioEngine } from '../daw/audio-engine'
 import type { PlaybackPlan } from '../daw/playback-plan'
 import { TempoMap } from '../daw/timeline'
 import { WebAudioPlaybackSession } from '../daw/web-audio-playback'
+import { DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 
 class MockAudioParam {
   value = 0
@@ -445,6 +446,48 @@ describe('Web Audio playback session', () => {
     expect(patchFactory.mock.calls[0]?.[2]).toEqual({
       config: { color: 'blue', interpolation: 'impulse' },
     })
+  })
+
+  it('resolves the Chip preset and forwards every saved synthesis setting', () => {
+    const context = new MockAudioContext()
+    const plan = createPlan()
+    const lane = plan.lanes[0]!
+    if (lane.kind !== 'instrument') throw new Error('Expected instrument lane')
+    const chip = {
+      ...DEFAULT_CHIP_SETTINGS,
+      tuning: 'timer' as const,
+      duty: 0.125,
+      clockRate: 125000,
+      envelopeRate: 64,
+      volumeCurve: 'db' as const,
+      outputFilter: false,
+    }
+    const chipPlan: PlaybackPlan = {
+      ...plan,
+      lanes: [
+        {
+          ...lane,
+          instrument: { type: 'patch', patchPreset: 'chip', oscillatorType: 'noise-127', chip },
+        },
+      ],
+    }
+    const on = vi.fn<PlayableSynthPatch['on']>(() => (end) => end)
+    const patchFactory = vi.fn<() => PlayableSynthPatch>(() => ({
+      on,
+      dispose: () => {},
+      ready: Promise.resolve(),
+    }))
+    const session = new WebAudioPlaybackSession(context as unknown as AudioContext, chipPlan, {
+      patchFactory,
+    })
+    session.start()
+    expect(patchFactory).toHaveBeenCalledWith(
+      expect.stringContaining('ChipOscillatorNode('),
+      context,
+      { config: { ...chip, oscillatorType: 'noise-127' } },
+    )
+    expect(on).toHaveBeenCalledOnce()
+    session.dispose()
   })
 
   it('translates one pure plan into a disposable SW Patch voice', () => {

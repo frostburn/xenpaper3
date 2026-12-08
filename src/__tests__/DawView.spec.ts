@@ -10,6 +10,7 @@ import DrumLane from '../components/daw/DrumLane.vue'
 import ClipSourcePreview from '../components/daw/ClipSourcePreview.vue'
 import XenpaperSourceHighlight from '../components/daw/XenpaperSourceHighlight.vue'
 import XenpaperSourceEditor from '../components/daw/XenpaperSourceEditor.vue'
+import { DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 import {
   OSCILLATOR_TYPES,
   beat,
@@ -1758,7 +1759,7 @@ describe('DawView', () => {
     await wrapper.get('[aria-label="Edit sound and source for Instrument 1"]').trigger('click')
 
     expect(wrapper.get('fieldset legend').text()).toBe('Instrument sound source')
-    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(4)
+    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(5)
     await wrapper.get('input[type="radio"][value="samples"]').setValue()
 
     expect(wrapper.find('[aria-label="Sampled instrument source"]').exists()).toBe(true)
@@ -1820,6 +1821,45 @@ describe('DawView', () => {
       color: 'pink',
       interpolation: 'linear',
     })
+  })
+
+  it('preserves Chip settings across source modes and saved projects', async () => {
+    const wrapper = mount(DawView)
+    await wrapper.get('[aria-label="Edit sound and source for Instrument 1"]').trigger('click')
+    await wrapper.get('input[type="radio"][value="chip"]').setValue()
+    await wrapper.get('select[id$="-duty"]').setValue('0.125')
+    await wrapper.get('select[id$="-tuning"]').setValue('timer')
+    await wrapper.get('input[id$="-clock-rate"]').setValue('125000')
+    await wrapper.get('select[id$="-envelope-rate"]').setValue('64')
+    await wrapper.get('select[id$="-volume-curve"]').setValue('db')
+    await wrapper.get('input[id$="-output-filter"]').setValue(false)
+    await wrapper.get('[aria-label="Chip waveform"]').setValue('noise-93')
+    await wrapper.get('input[type="radio"][value="patch"]').setValue()
+    await wrapper.get('input[type="radio"][value="chip"]').setValue()
+    const instrument = wrapper.getComponent(PitchedLane).props('lane').instrument
+    expect(instrument).toEqual({
+      type: 'patch',
+      patchPreset: 'chip',
+      oscillatorType: 'noise-93',
+      chip: {
+        ...DEFAULT_CHIP_SETTINGS,
+        duty: 0.125,
+        tuning: 'timer',
+        clockRate: 125000,
+        envelopeRate: 64,
+        volumeCurve: 'db',
+        outputFilter: false,
+      },
+    })
+    expect(wrapper.get('[aria-label="Chip waveform"]').element).toHaveProperty('value', 'noise-93')
+    const project = createDefaultProject()
+    const lane = project.instrumentLanes[0]! as PitchedInstrumentLane
+    lane.instrument = instrument
+    expect(parseDawProject(serializeDawProject(project))).toEqual(project)
+    if (lane.instrument.type !== 'patch') throw new Error('Expected Chip patch')
+    lane.instrument.chip!.clockRate = -1
+    expect(() => parseDawProject(JSON.stringify(project))).toThrow('Invalid Xenpaper project file')
+    wrapper.unmount()
   })
 
   it('preserves patch settings when toggling instrument source modes', async () => {
