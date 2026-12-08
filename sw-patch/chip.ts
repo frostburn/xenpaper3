@@ -1,8 +1,9 @@
-import { clamp } from 'xen-dev-utils'
+import { clamp, gcd } from 'xen-dev-utils'
 
 export const CHIP_OSCILLATOR_TYPES = [
   'pulse',
   'triangle',
+  'phase-modulation',
   'noise-93',
   'noise-127',
   'cycling-noise',
@@ -19,8 +20,34 @@ export const isChipNoiseType = (type: ChipOscillatorType): type is keyof typeof 
   type === 'noise-93' || type === 'noise-127' || type === 'cycling-noise'
 
 export const CHIP_PULSE_DUTIES = [0.125, 0.25, 0.5, 0.75] as const
+export const CHIP_TRIANGLE_RISES = [0, 0.25, 0.5, 0.75, 1] as const
+const chipOperatorIndices = [1, 2, 3, 4, 5, 6, 7]
+export const CHIP_PHASE_RATIOS = chipOperatorIndices.flatMap((carrier) =>
+  chipOperatorIndices
+    .filter((modulator) => gcd(carrier, modulator) === 1)
+    .map((modulator) => `${carrier}:${modulator}`),
+)
+export const DEFAULT_CHIP_PHASE_RATIO = '1:2'
+export const DEFAULT_CHIP_PHASE_DEPTH = 0.125
+
+export function quantizeChipTriangleRise(rise: number): number {
+  if (!(rise >= 0 && rise <= 1)) {
+    throw new RangeError('ChipOscillatorNode triangleRise must be between 0 and 1')
+  }
+  return CHIP_TRIANGLE_RISES[Math.round(rise * (CHIP_TRIANGLE_RISES.length - 1))]!
+}
 export const CHIP_TIMER_CLOCK = 1789773 / 16
 export const CHIP_TIMER_MAX_PERIOD = 65536
+
+const chipSine = Float64Array.from(
+  { length: 1024 },
+  (_, address) => Math.round(2047 * Math.sin((2 * Math.PI * address) / 1024)) / 2047,
+)
+
+interface ChipPhaseModulationOptions {
+  modulationRatio?: string
+  modulationDepth?: number
+}
 
 /**
  * A virtual timer grid, independent of the output sample rate. The default
@@ -56,7 +83,15 @@ export function chipLfsrSequence(bits: 7 | 15, tap: 1 | 6, seed: number): Float6
  * Values held for equal fractions of a waveform period. These are phase
  * positions, not output audio samples: a higher note plays the same table faster.
  */
-export function chipWaveform(type: ChipOscillatorType, duty = 0.25, seed?: number): Float64Array {
+export function chipWaveform(
+  type: ChipOscillatorType,
+  duty = 0.25,
+  seed?: number,
+  {
+    modulationRatio = DEFAULT_CHIP_PHASE_RATIO,
+    modulationDepth = DEFAULT_CHIP_PHASE_DEPTH,
+  }: ChipPhaseModulationOptions = {},
+): Float64Array {
   switch (type) {
     case 'pulse': {
       if (!(CHIP_PULSE_DUTIES as readonly number[]).includes(duty)) {
@@ -71,6 +106,24 @@ export function chipWaveform(type: ChipOscillatorType, duty = 0.25, seed?: numbe
         { length: 32 },
         (_, index) => (2 * (index < 16 ? 15 - index : index - 16)) / 15 - 1,
       )
+    case 'phase-modulation': {
+      if (!CHIP_PHASE_RATIOS.includes(modulationRatio)) {
+        throw new RangeError(`Unknown Chip phase modulation ratio: ${modulationRatio}`)
+      }
+      if (!(modulationDepth >= 0 && modulationDepth <= 1)) {
+        throw new RangeError('Chip modulationDepth must be between 0 and 1 carrier cycle')
+      }
+      const [carrier, modulator] = modulationRatio.split(':').map(Number)
+      const phaseMask = chipSine.length - 1
+      // Two sine operators address a fixed-point lookup table, with phase modulation
+      // added to the carrier's address. The table covers one period of the shared clock.
+      return Float64Array.from({ length: 256 }, (_, index) => {
+        const phase = index * (chipSine.length / 256)
+        const modulation = chipSine[(phase * modulator!) & phaseMask]!
+        const phaseOffset = Math.round(modulation * modulationDepth * chipSine.length)
+        return chipSine[(phase * carrier! + phaseOffset) & phaseMask]!
+      })
+    }
     case 'noise-93':
       return chipLfsrSequence(15, 6, seed ?? CHIP_NOISE_SEEDS[type].defaultSeed)
     case 'noise-127':
@@ -154,7 +207,12 @@ export function getChipPeriodicWave(
   context: BaseAudioContext,
   type: ChipOscillatorType,
   duty = 0.25,
-  { triangleRise = 0.5, seed }: { triangleRise?: number; seed?: number } = {},
+  {
+    triangleRise = 0.5,
+    seed,
+    modulationRatio = DEFAULT_CHIP_PHASE_RATIO,
+    modulationDepth = DEFAULT_CHIP_PHASE_DEPTH,
+  }: ChipPhaseModulationOptions & { triangleRise?: number; seed?: number } = {},
 ): PeriodicWave {
   let cache = waves.get(context)
   if (!cache) {
@@ -162,18 +220,23 @@ export function getChipPeriodicWave(
     waves.set(context, cache)
   }
   const noiseSeed = isChipNoiseType(type) ? (seed ?? CHIP_NOISE_SEEDS[type].defaultSeed) : undefined
-  const rise = type === 'triangle' ? triangleRise : 0.5
-  const shape = type === 'pulse' ? duty : rise
+  const rise = type === 'triangle' ? quantizeChipTriangleRise(triangleRise) : 0.5
+  const shape =
+    type === 'phase-modulation'
+      ? `${modulationRatio}:${modulationDepth}`
+      : type === 'pulse'
+        ? duty
+        : rise
   const key = `${type}:${noiseSeed ?? shape}`
   const existing = cache.get(key)
   if (existing) return existing
   const { real, imag } = chipFourierCoefficients(
-    chipWaveform(type, duty, noiseSeed),
+    chipWaveform(type, duty, noiseSeed, { modulationRatio, modulationDepth }),
     2048,
     1 - rise,
   )
   const wave = context.createPeriodicWave(real, imag, { disableNormalization: true })
-  // Arbitrary seed and rise values can otherwise retain every auditioned wave for a context.
+  // Seed and phase modulation settings can otherwise retain every auditioned wave for a context.
   if (cache.size >= 64) cache.delete(cache.keys().next().value!)
   cache.set(key, wave)
   return wave

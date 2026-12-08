@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   CHIP_OSCILLATOR_TYPES,
+  CHIP_PHASE_RATIOS,
   CHIP_PULSE_DUTIES,
   CHIP_TIMER_CLOCK,
   chipFourierCoefficients,
@@ -8,9 +9,40 @@ import {
   chipTimerFrequency,
   chipWaveform,
   getChipPeriodicWave,
+  quantizeChipTriangleRise,
 } from '../chip'
 
 describe('chip phase waveforms', () => {
+  it('quantizes intermediate rise values while retaining both saw directions', () => {
+    expect([0, 0.12, 0.13, 0.49, 0.62, 0.63, 1].map(quantizeChipTriangleRise)).toEqual([
+      0, 0, 0.25, 0.5, 0.5, 0.75, 1,
+    ])
+  })
+
+  it('keeps every reduced ordered phase ratio up to seven, including the 1:1 timbre', () => {
+    expect(CHIP_PHASE_RATIOS).toHaveLength(35)
+    expect(CHIP_PHASE_RATIOS).toContain('1:1')
+    expect(CHIP_PHASE_RATIOS).toContain('6:7')
+    expect(CHIP_PHASE_RATIOS).toContain('7:6')
+    expect(CHIP_PHASE_RATIOS).not.toContain('2:4')
+    expect(CHIP_PHASE_RATIOS).not.toContain('1:8')
+  })
+
+  it('adds sidebands around the carrier as phase depth increases', () => {
+    const render = (modulationDepth: number) =>
+      chipFourierCoefficients(
+        chipWaveform('phase-modulation', undefined, undefined, {
+          modulationRatio: '1:3',
+          modulationDepth,
+        }),
+        10,
+      )
+    const dry = render(0)
+    const modulated = render(0.125)
+    expect(Math.hypot(dry.real[1]!, dry.imag[1]!)).toBeCloseTo(1, 3)
+    expect(Math.hypot(dry.real[4]!, dry.imag[4]!)).toBeCloseTo(0, 6)
+    expect(Math.hypot(modulated.real[4]!, modulated.imag[4]!)).toBeGreaterThan(0.3)
+  })
   it('uses the 32-position triangle DAC sequence with duplicated extrema', () => {
     const table = chipWaveform('triangle')
     expect(Array.from(table, (value) => Math.round((value + 1) * 7.5))).toEqual([
@@ -136,8 +168,10 @@ describe('chip held-table Fourier reconstruction', () => {
     )
     const context = { createPeriodicWave } as unknown as BaseAudioContext
     const triangle = getChipPeriodicWave(context, 'triangle')
-    expect(getChipPeriodicWave(context, 'triangle', 0.25, { triangleRise: 0.25 })).not.toBe(
-      triangle,
+    const biasedTriangle = getChipPeriodicWave(context, 'triangle', 0.25, { triangleRise: 0.25 })
+    expect(biasedTriangle).not.toBe(triangle)
+    expect(getChipPeriodicWave(context, 'triangle', 0.25, { triangleRise: 0.22 })).toBe(
+      biasedTriangle,
     )
     expect(getChipPeriodicWave(context, 'triangle', 0.75, { triangleRise: 0.5 })).toBe(triangle)
     const noise = getChipPeriodicWave(context, 'cycling-noise', 0.25, { seed: 0 })

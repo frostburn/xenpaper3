@@ -1,7 +1,10 @@
 import {
   CHIP_NOISE_SEEDS,
   CHIP_OSCILLATOR_TYPES,
+  CHIP_PHASE_RATIOS,
   CHIP_PULSE_DUTIES,
+  DEFAULT_CHIP_PHASE_DEPTH,
+  DEFAULT_CHIP_PHASE_RATIO,
   type ChipOscillatorType,
 } from '../../sw-patch'
 
@@ -10,6 +13,7 @@ export { CHIP_OSCILLATOR_TYPES, CHIP_PULSE_DUTIES, type ChipOscillatorType }
 export const CHIP_OSCILLATOR_LABELS: Record<ChipOscillatorType, string> = {
   pulse: 'Pulse',
   triangle: 'Stepped triangle',
+  'phase-modulation': 'Phase modulation',
   'noise-93': 'Short noise (93/31)',
   'noise-127': 'Short noise (127)',
   'cycling-noise': 'Cycling noise',
@@ -24,6 +28,8 @@ export const CHIP_NOISE_SEED_SETTINGS = {
 export interface ChipSettings {
   duty: number
   triangleRise?: number
+  modulationRatio?: string
+  modulationDepth?: number
   noise93Seed?: number
   noise127Seed?: number
   cyclingNoiseSeed?: number
@@ -37,6 +43,8 @@ export interface ChipSettings {
 export const DEFAULT_CHIP_SETTINGS: Readonly<Required<ChipSettings>> = Object.freeze({
   duty: 0.25,
   triangleRise: 0.5,
+  modulationRatio: DEFAULT_CHIP_PHASE_RATIO,
+  modulationDepth: DEFAULT_CHIP_PHASE_DEPTH,
   noise93Seed: CHIP_NOISE_SEEDS['noise-93'].defaultSeed,
   noise127Seed: CHIP_NOISE_SEEDS['noise-127'].defaultSeed,
   cyclingNoiseSeed: CHIP_NOISE_SEEDS['cycling-noise'].defaultSeed,
@@ -59,6 +67,13 @@ export const isChipSettings = (value: unknown): value is ChipSettings => {
       (typeof settings.triangleRise === 'number' &&
         settings.triangleRise >= 0 &&
         settings.triangleRise <= 1)) &&
+    (settings.modulationRatio === undefined ||
+      (typeof settings.modulationRatio === 'string' &&
+        CHIP_PHASE_RATIOS.includes(settings.modulationRatio))) &&
+    (settings.modulationDepth === undefined ||
+      (typeof settings.modulationDepth === 'number' &&
+        settings.modulationDepth >= 0 &&
+        settings.modulationDepth <= 1)) &&
     (Object.keys(CHIP_NOISE_SEED_SETTINGS) as (keyof typeof CHIP_NOISE_SEED_SETTINGS)[]).every(
       (type) => {
         const seed = settings[CHIP_NOISE_SEED_SETTINGS[type]]

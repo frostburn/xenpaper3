@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
 import { valueToCents } from 'xen-dev-utils'
-import { CHIP_NOISE_SEEDS, chipTimerFrequency, isChipNoiseType } from '../../sw-patch'
+import {
+  CHIP_NOISE_SEEDS,
+  CHIP_PHASE_RATIOS,
+  CHIP_TRIANGLE_RISES,
+  chipTimerFrequency,
+  isChipNoiseType,
+  quantizeChipTriangleRise,
+} from '../../sw-patch'
 import {
   CHIP_NOISE_SEED_SETTINGS,
   CHIP_PULSE_DUTIES,
@@ -26,8 +33,11 @@ const errorCents = computed(() =>
   validReference.value ? valueToCents(timerFrequency.value / referenceFrequency.value) : 0,
 )
 const envelopeRates = [60, 64, 240]
-const triangleRise = computed(
-  () => settings.value.triangleRise ?? DEFAULT_CHIP_SETTINGS.triangleRise,
+const triangleRise = computed(() =>
+  quantizeChipTriangleRise(settings.value.triangleRise ?? DEFAULT_CHIP_SETTINGS.triangleRise),
+)
+const modulationDepth = computed(
+  () => settings.value.modulationDepth ?? DEFAULT_CHIP_SETTINGS.modulationDepth,
 )
 const seedControl = computed(() => {
   const type = props.oscillatorType
@@ -62,17 +72,45 @@ function update<K extends keyof ChipSettings>(key: K, value: ChipSettings[K]) {
     </label>
     <label v-else-if="oscillatorType === 'triangle'" :for="`${prefix}-triangle-rise`">
       Triangle rise
-      <input
+      <select
         :id="`${prefix}-triangle-rise`"
-        type="range"
-        min="0"
-        max="1"
-        step="0.01"
         :value="triangleRise"
-        @input="update('triangleRise', ($event.target as HTMLInputElement).valueAsNumber)"
-      />
-      <output :for="`${prefix}-triangle-rise`">{{ Math.round(triangleRise * 100) }}%</output>
+        @change="update('triangleRise', Number(($event.target as HTMLSelectElement).value))"
+      >
+        <option v-for="rise in CHIP_TRIANGLE_RISES" :key="rise" :value="rise">
+          {{ rise * 100 }}%{{ rise === 0 ? ' (falling saw)' : rise === 1 ? ' (rising saw)' : '' }}
+        </option>
+      </select>
     </label>
+    <template v-else-if="oscillatorType === 'phase-modulation'">
+      <label :for="`${prefix}-modulation-ratio`">
+        Carrier : modulator
+        <select
+          :id="`${prefix}-modulation-ratio`"
+          :value="settings.modulationRatio ?? DEFAULT_CHIP_SETTINGS.modulationRatio"
+          @change="update('modulationRatio', ($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="ratio in CHIP_PHASE_RATIOS" :key="ratio" :value="ratio">
+            {{ ratio }}
+          </option>
+        </select>
+      </label>
+      <label :for="`${prefix}-modulation-depth`">
+        Modulation depth
+        <input
+          :id="`${prefix}-modulation-depth`"
+          type="range"
+          min="0"
+          max="1"
+          step="0.015625"
+          :value="modulationDepth"
+          @input="update('modulationDepth', ($event.target as HTMLInputElement).valueAsNumber)"
+        />
+        <output :for="`${prefix}-modulation-depth`"
+          >{{ Math.round(modulationDepth * 1000) / 10 }}% of a cycle</output
+        >
+      </label>
+    </template>
     <label v-else-if="seedControl" :for="`${prefix}-noise-seed`">
       Noise seed
       <input

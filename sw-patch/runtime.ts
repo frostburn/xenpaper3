@@ -842,6 +842,10 @@ export class PatchRuntime {
         periodicWave: getChipPeriodicWave(this.context, type as ChipOscillatorType, duty, {
           triangleRise,
           seed,
+          modulationRatio:
+            options.modulationRatio == null ? undefined : String(options.modulationRatio),
+          modulationDepth:
+            options.modulationDepth == null ? undefined : Number(options.modulationDepth),
         }),
         frequency: options.frequency ?? 440,
         detune: options.detune ?? 0,

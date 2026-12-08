@@ -114,7 +114,7 @@ describe('PatchTestingView', () => {
     await flushPromises()
     expect(
       wrapper.findAll('#oscillator-type option').map((option) => option.attributes('value')),
-    ).toEqual(['pulse', 'triangle', 'noise-93', 'noise-127', 'cycling-noise'])
+    ).toEqual(['pulse', 'triangle', 'phase-modulation', 'noise-93', 'noise-127', 'cycling-noise'])
     expect(wrapper.get('#wet').element).toHaveProperty('value', '0')
     expect(createPatch.mock.lastCall?.[2]).toEqual({
       config: { ...DEFAULT_CHIP_SETTINGS, oscillatorType: 'pulse' },

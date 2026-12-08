@@ -11,9 +11,14 @@ export {
 export {
   CHIP_NOISE_SEEDS,
   CHIP_OSCILLATOR_TYPES,
+  CHIP_PHASE_RATIOS,
   CHIP_PULSE_DUTIES,
+  CHIP_TRIANGLE_RISES,
+  DEFAULT_CHIP_PHASE_DEPTH,
+  DEFAULT_CHIP_PHASE_RATIO,
   chipTimerFrequency,
   isChipNoiseType,
+  quantizeChipTriangleRise,
 } from './chip.js'
 export type { ChipOscillatorType } from './chip.js'
 export {

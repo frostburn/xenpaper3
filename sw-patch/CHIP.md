@@ -59,9 +59,14 @@ cannot retain arbitrarily fast steps above Nyquist.
   does not reproduce chip register retrigger behavior.
 - **Triangle:** the NES 32-position, 16-level sequence `15…0, 0…15`, with
   duplicated extrema at the default 50% rise. **Triangle rise** changes the
-  fraction of the period spent ascending while keeping the 16 DAC levels per
-  slope. At 0% or 100% only one slope is heard. Older Chip sawtooth projects
+  fraction of the period spent ascending in 25% increments. The 0% and 100%
+  settings give falling and rising sawtooths. Older Chip sawtooth projects
   load as triangles with 100% rise.
+- **Phase modulation:** two sine operators use a 10-bit phase address and a
+  signed 12-bit amplitude lookup. The modulator shifts the carrier's lookup
+  phase by up to one cycle in either direction. A single held table covers
+  one period of the shared note clock. The ordered carrier and modulator
+  indices run from 1 to 7, with common factors removed.
 - **Short noise (93/31):** a 15-bit XOR LFSR with taps 0 and 6. The default
   seed of 1 gives 93 states. Seeds from 1 to 32767 are accepted, and some give
   31 states.
@@ -97,7 +102,9 @@ polyphonic mixes and lane gains can still require ordinary mixing adjustments.
 
 `ChipOscillatorNode(type = 'pulse', duty = 0.25, triangleRise = 50%, frequency = 440Hz, detune = 0c)`
 returns a native oscillator with `frequency`, `detune`, `start()` and `stop()`.
-Types are `pulse`, `triangle`, `noise-93`, `noise-127`, and `cycling-noise`.
+Types are `pulse`, `triangle`, `phase-modulation`, `noise-93`, `noise-127`, and
+`cycling-noise`. Phase modulation takes `modulationRatio = '1:2'` and
+`modulationDepth = 12.5%`, with depth expressed as a fraction of a carrier cycle.
 `seed` is a construction option for the three noise modes. The bundled patch
 exposes `noise93Seed`, `noise127Seed`, and `cyclingNoiseSeed` separately. Native
 waveforms are cached per audio context by the settings that affect the shape.

@@ -1,6 +1,8 @@
 config oscillatorType: string = 'pulse'
 config duty: number = 0.25
 config triangleRise: Level = 50%
+config modulationRatio: string = '1:2'
+config modulationDepth: Level = 12.5%
 config noise93Seed: number = 1
 config noise127Seed: number = 127
 config cyclingNoiseSeed: number = 1
@@ -28,7 +30,14 @@ fn on(
     elif oscillatorType == 'cycling-noise':
         seed = cyclingNoiseSeed
 
-    osc = ChipOscillatorNode(type = oscillatorType, duty = duty, triangleRise = triangleRise, seed = seed)
+    osc = ChipOscillatorNode(
+        type = oscillatorType,
+        duty = duty,
+        triangleRise = triangleRise,
+        seed = seed,
+        modulationRatio = modulationRatio,
+        modulationDepth = modulationDepth,
+    )
     until osc:ended:
         envelope = ChipEnvelopeNode(
             attack = attack,

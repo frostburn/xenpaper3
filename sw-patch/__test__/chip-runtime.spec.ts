@@ -153,6 +153,8 @@ describe('bundled Chip patch', () => {
     ["ChipOscillatorNode(type = 'sawtooth')", 'type'],
     ['ChipOscillatorNode(duty = 0.3)', 'duty'],
     ["ChipOscillatorNode(type = 'triangle', triangleRise = -1)", 'triangleRise'],
+    ["ChipOscillatorNode(type = 'phase-modulation', modulationRatio = '2:4')", 'ratio'],
+    ["ChipOscillatorNode(type = 'phase-modulation', modulationDepth = 1.5)", 'modulationDepth'],
     ["ChipPitchNode(mode = 'missing')", 'mode'],
     ['ChipPitchNode(clockRate = 0)', 'clockRate'],
     ['ChipEnvelopeNode(rate = 0)', 'rate'],
