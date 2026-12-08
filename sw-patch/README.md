@@ -150,6 +150,42 @@ Utility sources schedule their start and stop on the audio clock, including duri
 offline WAV rendering. Calling `stop()` again before the source ends replaces its
 scheduled stop time.
 
+### Retro oscillator
+
+`RetroOscillatorNode()` is a mono scheduled source. It reads `frequency` (440 Hz),
+`detune` (0 cents), and the relevant shape parameter at the start of each cycle.
+Each cycle takes a whole number of internal samples, with a minimum of two.
+A frequency of zero yields silence when the current cycle ends.
+
+| `type` | Waveform |
+| --- | --- |
+| `'pulse'` (default) | High for `pulseWidth` of the cycle, then low. The default is `50%` and the range includes `0%` and `100%`. |
+| `'triangle'` | Ascends for `triangleBias` of the cycle, then descends. `50%` is symmetric. Each section takes at least one internal sample. |
+| `'noise'` | Holds a fresh random amplitude for each cycle. Pitch sets the rate of these changes. |
+| `'cycling-noise'` | Repeats a 32-value noise table indexed by phase. An unsigned 32-bit `seed` selects the timbre and defaults to `1`. |
+
+`alignment = 'round'` (default) rounds the period and the pulse or triangle split
+to the nearest internal sample. `alignment = 'dither'` randomly chooses between
+the two neighboring sample counts, with the probability of rounding up equal to
+the fractional part. The split is calculated from that cycle's actual length.
+
+`bitDepth` sets the number of amplitude bits (1–24, default 8).
+`sampleRateDivisor` is a positive integer (default 1). For example, `4` generates
+one internal sample every four context frames. With a divisor above one, the
+oscillator interpolates between quantized values with a one-internal-sample delay.
+
+```swpatch
+osc = RetroOscillatorNode(type = 'triangle', triangleBias = 25%,
+    alignment = 'dither', bitDepth = 4, sampleRateDivisor = 4)
+pitch -> osc.detune
+osc -> destination
+osc.start(start)
+```
+
+The bundled [`retro.swpatch`](../src/patches/retro.swpatch) adds a note envelope
+and exposes all four waveforms through its `oscillatorType` setting. Select
+**Retro** in the app's `/patch-testing` view to audition them.
+
 Comparisons involving an audio signal (`<`, `>`, `<=`, `>=`, `==`, and `!=`)
 produce a signal whose samples are `0` or `1`. The `%` operator also works at
 audio rate and, for both signals and scalars, follows Python's modulo convention

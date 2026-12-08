@@ -12,14 +12,17 @@ import BASS_PATCH from '../patches/adr-bass.swpatch?raw'
 import DEFAULT_PATCH from '../patches/default.swpatch?raw'
 import PING_PONG_DELAY_PATCH from '../patches/ping-pong-delay.swpatch?raw'
 import PTOLEMY_PATCH from '../patches/ptolemy.swpatch?raw'
+import RETRO_PATCH from '../patches/retro.swpatch?raw'
 import SOFTSAW_PATCH from '../patches/softsaw.swpatch?raw'
 import SOFT_NATIVE_PATCH from '../patches/soft-native.swpatch?raw'
 
 const standardOscillatorTypes = ['sine', 'square', 'sawtooth', 'triangle'] as const
 const softOscillatorTypes = ['triangle', 'sawtooth', 'square', 'parabolic'] as const
+const retroOscillatorTypes = ['pulse', 'triangle', 'noise', 'cycling-noise'] as const
 type OscillatorType =
   | (typeof softOscillatorTypes)[number]
   | (typeof standardOscillatorTypes)[number]
+  | (typeof retroOscillatorTypes)[number]
 
 // Dummy audio code just to get something going
 const ctx = new AudioContext({ latencyHint: 'interactive' })
@@ -38,9 +41,11 @@ let synth: PlayableSynthPatch | undefined
 let activeSynthPatch: SynthPatch
 const synthPatchModel = ref<SynthPatch>('bass')
 const oscillatorTypeModel = ref<OscillatorType>('sawtooth')
-const oscillatorTypeOptions = computed<readonly OscillatorType[]>(() =>
-  synthPatchModel.value === 'soft' ? softOscillatorTypes : standardOscillatorTypes,
-)
+const oscillatorTypeOptions = computed<readonly OscillatorType[]>(() => {
+  if (synthPatchModel.value === 'soft') return softOscillatorTypes
+  if (synthPatchModel.value === 'retro') return retroOscillatorTypes
+  return standardOscillatorTypes
+})
 const retiredSynths = new Map<PlayableSynthPatch, ReturnType<typeof setTimeout>>()
 
 watch(synthPatchModel, () => {
@@ -53,6 +58,7 @@ const synthPatches = {
   bass: BASS_PATCH,
   default: DEFAULT_PATCH,
   ptolemy: PTOLEMY_PATCH,
+  retro: RETRO_PATCH,
   softsaw: SOFTSAW_PATCH,
   soft: SOFT_NATIVE_PATCH,
 } as const satisfies Record<string, string>
@@ -222,13 +228,14 @@ onUnmounted(() => {
     <option value="default">Default</option>
     <option value="bass">Bass</option>
     <option value="ptolemy">Ptolemy</option>
+    <option value="retro">Retro</option>
     <option value="softsaw">Softsaw</option>
     <option value="soft">Native Soft</option>
   </select>
   <label for="oscillator-type">Oscillator type</label>
   <select id="oscillator-type" v-model="oscillatorTypeModel">
     <option v-for="type in oscillatorTypeOptions" :key="type" :value="type">
-      {{ type.charAt(0).toUpperCase() + type.slice(1) }}
+      {{ type.charAt(0).toUpperCase() + type.slice(1).replace('-', ' ') }}
     </option>
   </select>
   <label for="delay-time">Delay time</label>

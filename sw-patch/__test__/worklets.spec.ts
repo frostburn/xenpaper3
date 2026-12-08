@@ -35,6 +35,37 @@ function createProcessor(name: string, options: AudioWorkletNodeOptions = {}, cu
 
 const playing = { startTime: Float32Array.of(0), stopped: Float32Array.of(0) }
 
+function retroOscillator(type: string, processorOptions: Record<string, unknown> = {}) {
+  return createProcessor('retro-oscillator', {
+    processorOptions: {
+      type,
+      alignment: 'round',
+      sampleRateDivisor: 1,
+      bitDepth: 8,
+      seed: 1,
+      ...processorOptions,
+    },
+  })
+}
+
+function renderRetro(
+  processor: Processor,
+  frames: number,
+  frequency: number,
+  parameters: Record<string, Float32Array> = {},
+): Float32Array {
+  const output = new Float32Array(frames)
+  processor.process([], [[output]], {
+    ...playing,
+    frequency: Float32Array.of(frequency),
+    detune: Float32Array.of(0),
+    pulseWidth: Float32Array.of(0.5),
+    triangleBias: Float32Array.of(0.5),
+    ...parameters,
+  })
+  return output
+}
+
 describe('SW Patch audio worklets', () => {
   it('reads stereo, mono and disconnected ports across render blocks', () => {
     const power = createProcessor('pow')
@@ -122,5 +153,73 @@ describe('SW Patch audio worklets', () => {
     parameters.stopped = Float32Array.of(1)
     expect(time.process([], [[output]], parameters)).toBe(false)
     expect(time.port.postMessage).toHaveBeenCalledExactlyOnceWith('ended')
+  })
+
+  it('latches frequency, detune and pulse width at cycle boundaries across blocks', () => {
+    const pulse = retroOscillator('pulse')
+    const first = renderRetro(pulse, 3, 8_000, {
+      pulseWidth: Float32Array.of(1 / 3, 0, 0),
+      frequency: Float32Array.of(8_000, 12_000, 12_000),
+    })
+    const second = renderRetro(pulse, 7, 8_000, {
+      detune: Float32Array.of(1200, 1200, 1200, 1200, 0, 0, 0),
+      pulseWidth: Float32Array.of(0, 0, 0, 2 / 3, 0, 0, 0),
+    })
+    expect(first).toEqual(Float32Array.of(1, 1, -1))
+    expect(second).toEqual(Float32Array.of(-1, -1, -1, 1, 1, -1, -1))
+  })
+
+  it('randomly rounds the period and pulse width at their fractional probabilities', () => {
+    const random = vi.spyOn(Math, 'random')
+    try {
+      random
+        .mockReturnValueOnce(0.3) // 5.25 -> 5 samples
+        .mockReturnValueOnce(0.25) // 2.5 -> 3 high samples
+        .mockReturnValueOnce(0.2) // 5.25 -> 6 samples, with 3 exact high samples
+        .mockReturnValueOnce(0.8) // 5.25 -> 5 samples
+        .mockReturnValueOnce(0.75) // 2.5 -> 2 high samples
+      const pulse = retroOscillator('pulse', { alignment: 'dither' })
+      const output = renderRetro(pulse, 16, sampleRate / 5.25)
+      expect(output).toEqual(
+        Float32Array.of(1, 1, 1, -1, -1, 1, 1, 1, -1, -1, -1, 1, 1, -1, -1, -1),
+      )
+      expect(random).toHaveBeenCalledTimes(5)
+    } finally {
+      random.mockRestore()
+    }
+  })
+
+  it('moves the triangle peak on the grid and quantizes both slopes', () => {
+    const triangle = retroOscillator('triangle', { bitDepth: 2 })
+    const output = renderRetro(triangle, 10, sampleRate / 5, {
+      triangleBias: Float32Array.of(0.4, 0, 0, 0, 0, 0.6, 0, 0, 0, 0),
+    })
+    expect(output).toEqual(
+      Float32Array.of(-1, 1 / 3, 1, 1 / 3, -1 / 3, -1, -1 / 3, 1 / 3, 1, 1 / 3),
+    )
+  })
+
+  it('interpolates between quantized noise samples across blocks', () => {
+    const random = vi.spyOn(Math, 'random')
+    try {
+      random.mockReturnValueOnce(0.25).mockReturnValueOnce(0.75)
+      const noise = retroOscillator('noise', { bitDepth: 1, sampleRateDivisor: 2 })
+      const first = renderRetro(noise, 3, 12_000)
+      const second = renderRetro(noise, 5, 12_000)
+      expect(first).toEqual(Float32Array.of(0, -0.5, -1))
+      expect(second).toEqual(Float32Array.of(-1, -1, 0, 1, 1))
+      expect(random).toHaveBeenCalledTimes(2)
+    } finally {
+      random.mockRestore()
+    }
+  })
+
+  it('repeats seeded noise by phase as period lengths change', () => {
+    const slow = renderRetro(retroOscillator('cycling-noise', { seed: 0 }), 16, sampleRate / 8)
+    const fast = renderRetro(retroOscillator('cycling-noise', { seed: 0 }), 4, sampleRate / 4)
+    const otherSeed = renderRetro(retroOscillator('cycling-noise', { seed: 51 }), 8, sampleRate / 8)
+    expect(slow.slice(0, 8)).toEqual(slow.slice(8))
+    expect(slow.slice(0, 8).filter((_, index) => index % 2 === 0)).toEqual(fast)
+    expect(otherSeed).not.toEqual(slow.slice(0, 8))
   })
 })

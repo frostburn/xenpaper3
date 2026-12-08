@@ -1,0 +1,50 @@
+config oscillatorType: string = 'pulse'
+config alignment: string = 'dither'
+config sampleRateDivisor: number = 4
+config bitDepth: number = 6
+config pulseWidth: Level = 50%
+config triangleBias: Level = 50%
+config seed: number = 1
+
+fn on(
+    destination: AudioNode,
+    start: Instant,
+    pitch: AudioSignal<Pitch>,
+    velocity: Level,
+    attack: Duration = 100ms,
+    decay: Duration = 200ms,
+    sustain: Level = 70%,
+    release: Duration = 300ms,
+):
+    osc = RetroOscillatorNode(
+        type = oscillatorType,
+        alignment = alignment,
+        sampleRateDivisor = sampleRateDivisor,
+        bitDepth = bitDepth,
+        pulseWidth = pulseWidth,
+        triangleBias = triangleBias,
+        seed = seed,
+    )
+    attackEnv = GainNode(gain = 0)
+    decayEnv = GainNode(gain = 1)
+
+    until osc:ended:
+        osc -> attackEnv -> decayEnv -> destination
+        pitch -> osc.detune
+
+    osc.start(start)
+
+    @(start) attackEnv.gain = 0
+    @(start + attack; linear) attackEnv.gain = velocity
+
+    @(start + attack) decayEnv.gain = 1
+    @(start + attack; target decay) decayEnv.gain = sustain
+
+    ret once fn off(end: Instant):
+        @(end; hold) attackEnv.gain
+        @(end; target release) decayEnv.gain = 0
+
+        cutOff = end + 5 * release
+        osc.stop(cutOff)
+
+        ret cutOff

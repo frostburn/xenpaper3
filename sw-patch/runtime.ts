@@ -673,6 +673,9 @@ export class PatchRuntime {
     this.root.set('DrivenNoiseNode', (...args: unknown[]) =>
       this.createUtilitySource('sw-patch-driven-noise', args),
     )
+    this.root.set('RetroOscillatorNode', (...args: unknown[]) =>
+      this.createUtilitySource('sw-patch-retro-oscillator', args),
+    )
     this.root.set('RandomNode', () => this.createUtilitySource('sw-patch-random'))
     this.root.set('where', (...values: unknown[]) => this.where(values))
     this.root.set('atodb', (value: unknown) => this.convertMath('sw-patch-atodb', atodb, value))
@@ -718,13 +721,41 @@ export class PatchRuntime {
         interpolation: options.interpolation ?? 'constant',
       }
     }
+    if (name === 'sw-patch-retro-oscillator') {
+      const type = options.type ?? 'pulse'
+      const alignment = options.alignment ?? 'round'
+      const sampleRateDivisor = Number(options.sampleRateDivisor ?? 1)
+      const bitDepth = Number(options.bitDepth ?? 8)
+      const seed = Number(options.seed ?? 1)
+      if (
+        typeof type !== 'string' ||
+        !['pulse', 'triangle', 'noise', 'cycling-noise'].includes(type)
+      ) {
+        throw new RangeError(`Unknown retro oscillator type: ${String(type)}`)
+      }
+      if (alignment !== 'round' && alignment !== 'dither') {
+        throw new RangeError(`Unknown retro oscillator alignment: ${String(alignment)}`)
+      }
+      if (!Number.isSafeInteger(sampleRateDivisor) || sampleRateDivisor < 1) {
+        throw new RangeError('Retro oscillator sampleRateDivisor must be a positive integer')
+      }
+      if (!Number.isInteger(bitDepth) || bitDepth < 1 || bitDepth > 24) {
+        throw new RangeError('Retro oscillator bitDepth must be an integer from 1 to 24')
+      }
+      if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
+        throw new RangeError('Retro oscillator seed must be an unsigned 32-bit integer')
+      }
+      nodeOptions.outputChannelCount = [1]
+      nodeOptions.processorOptions = { type, alignment, sampleRateDivisor, bitDepth, seed }
+    }
     const node = new AudioWorkletNode(this.context, name, nodeOptions)
-    const frequency = node.parameters?.get('frequency')
-    const detune = node.parameters?.get('detune')
-    const bite = node.parameters?.get('bite')
-    if (frequency && options.frequency !== undefined) frequency.value = Number(options.frequency)
-    if (detune && options.detune !== undefined) detune.value = Number(options.detune)
-    if (bite && options.bite !== undefined) bite.value = Number(options.bite)
+    const descriptors: PropertyDescriptorMap = {}
+    for (const key of ['frequency', 'detune', 'bite', 'pulseWidth', 'triangleBias']) {
+      const parameter = node.parameters.get(key)
+      if (!parameter) continue
+      if (options[key] !== undefined) parameter.value = Number(options[key])
+      descriptors[key] = { value: parameter }
+    }
     // The audio clock must own these transitions. Offline rendering can finish before
     // an AudioWorklet's MessagePort delivers even its first start or stop command.
     const startTime = node.parameters.get('startTime')!
@@ -742,11 +773,9 @@ export class PatchRuntime {
       replaceSourceEvent(stopped, Number(when), 1)
     }
     Object.defineProperties(node, {
+      ...descriptors,
       start: { value: start },
       stop: { value: stop },
-      ...(frequency ? { frequency: { value: frequency } } : {}),
-      ...(detune ? { detune: { value: detune } } : {}),
-      ...(bite ? { bite: { value: bite } } : {}),
     })
     let cleanup = () => {}
     node.port.onmessage = ({ data }) => {

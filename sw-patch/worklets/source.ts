@@ -331,6 +331,103 @@ class SwPatchDrivenNoiseProcessor extends SwPatchScheduledSourceProcessor {
 class SwPatchRandomProcessor extends SwPatchScheduledSourceProcessor {
   valueAt() { return Math.random() }
 }
+function audioParamAt(values, sample) {
+  return values.length === 1 ? values[0] : values[sample]
+}
+class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
+  static get parameterDescriptors() {
+    return [
+      ...super.parameterDescriptors,
+      { name: 'frequency', defaultValue: 440, minValue: 0 },
+      { name: 'detune', defaultValue: 0 },
+      { name: 'pulseWidth', defaultValue: 0.5, minValue: 0, maxValue: 1 },
+      { name: 'triangleBias', defaultValue: 0.5, minValue: 0, maxValue: 1 },
+    ]
+  }
+  constructor({ processorOptions }) {
+    super()
+    const { type, alignment, sampleRateDivisor, bitDepth, seed } = processorOptions
+    this.type = type
+    this.dither = alignment === 'dither'
+    this.divisor = sampleRateDivisor
+    this.internalRate = sampleRate / this.divisor
+    this.levelSteps = 2 ** bitDepth - 1
+    this.cycleLength = 0
+    this.position = 0
+    this.frame = 0
+    this.previous = 0
+    this.current = 0
+    if (type === 'cycling-noise') {
+      // Pick from the same phase bins even when a cycle changes length.
+      let state = seed
+      this.table = Float32Array.from({ length: 32 }, () => {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+        return this.quantize(state / 0x80000000 - 1)
+      })
+    }
+  }
+  align(value) {
+    if (!this.dither) return Math.round(value)
+    const lower = Math.floor(value)
+    const fraction = value - lower
+    return fraction > 0 && Math.random() < fraction ? lower + 1 : lower
+  }
+  quantize(value) {
+    return 2 * Math.round((value + 1) * 0.5 * this.levelSteps) / this.levelSteps - 1
+  }
+  beginCycle(sample, parameters) {
+    const frequency = audioParamAt(parameters.frequency, sample)
+    const detune = audioParamAt(parameters.detune, sample)
+    const hertz = frequency > 0 ? frequency * 2 ** (detune / 1200) : 0
+    this.position = 0
+    this.silent = !(hertz > 0)
+    if (this.silent) {
+      this.cycleLength = 1
+      return
+    }
+    const period = Math.min(Number.MAX_SAFE_INTEGER, Math.max(2, this.internalRate / hertz))
+    const length = this.align(period)
+    this.cycleLength = length
+    if (this.type === 'pulse') {
+      this.split = this.align(length * audioParamAt(parameters.pulseWidth, sample))
+    } else if (this.type === 'triangle') {
+      const rising = length * audioParamAt(parameters.triangleBias, sample)
+      this.split = this.align(Math.min(length - 1, Math.max(1, rising)))
+    } else if (this.type === 'noise') {
+      this.noise = this.quantize(Math.random() * 2 - 1)
+    }
+  }
+  internalSample(sample, parameters) {
+    if (this.position === this.cycleLength) this.beginCycle(sample, parameters)
+    const position = this.position++
+    if (this.silent) return 0
+    switch (this.type) {
+      case 'pulse': return position < this.split ? 1 : -1
+      case 'triangle': {
+        const height = position < this.split
+          ? position / this.split
+          : (this.cycleLength - position) / (this.cycleLength - this.split)
+        return this.quantize(2 * height - 1)
+      }
+      case 'noise': return this.noise
+      case 'cycling-noise': {
+        const bin = Math.floor(position * this.table.length / this.cycleLength)
+        return this.table[bin]
+      }
+    }
+  }
+  valueAt(_time, sample, parameters) {
+    if (this.divisor === 1) return this.internalSample(sample, parameters)
+    if (this.frame === 0) {
+      this.previous = this.current
+      this.current = this.internalSample(sample, parameters)
+    }
+    // Interpolate one internal sample behind so future modulation is never read early.
+    const value = this.previous + (this.current - this.previous) * (this.frame / this.divisor)
+    if (++this.frame === this.divisor) this.frame = 0
+    return value
+  }
+}
 registerProcessor('sw-patch-time', SwPatchTimeProcessor)
 registerProcessor('sw-patch-phaser', SwPatchPhaserProcessor)
 registerProcessor('sw-patch-soft-triangle', SwPatchSoftTriangleProcessor)
@@ -339,5 +436,6 @@ registerProcessor('sw-patch-soft-square', SwPatchSoftSquareProcessor)
 registerProcessor('sw-patch-soft-parabolic', SwPatchSoftParabolicProcessor)
 registerProcessor('sw-patch-noise', SwPatchNoiseProcessor)
 registerProcessor('sw-patch-driven-noise', SwPatchDrivenNoiseProcessor)
+registerProcessor('sw-patch-retro-oscillator', SwPatchRetroOscillatorProcessor)
 registerProcessor('sw-patch-random', SwPatchRandomProcessor)
 `
