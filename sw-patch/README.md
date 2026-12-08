@@ -204,6 +204,9 @@ The bundled [`retro.swpatch`](../src/patches/retro.swpatch) adds a note envelope
 and exposes the waveforms through its `oscillatorType` setting. Select
 **Retro** in the app's `/patch-testing` view to audition them and change the
 settings while holding a note. The waveform display shows the signal before delay.
+In the DAW, choose **Retro** under a pitched lane's **Instrument sound source**
+to use the same waveforms and controls. The project saves the lane's Retro settings
+and uses them for playback and WAV export.
 
 Comparisons involving an audio signal (`<`, `>`, `<=`, `>=`, `==`, and `!=`)
 produce a signal whose samples are `0` or `1`. The `%` operator also works at

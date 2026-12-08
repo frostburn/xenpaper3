@@ -1,12 +1,22 @@
 import { Fraction } from 'xen-dev-utils'
 import { version } from '../../package.json'
-import { APERIODIC_TIMBRES, BASIC_OSCILLATOR_TYPES, PERIODIC_TIMBRES } from '../../sw-patch'
+import {
+  APERIODIC_TIMBRES,
+  BASIC_OSCILLATOR_TYPES,
+  PERIODIC_TIMBRES,
+  RETRO_MODULATION_RATIOS,
+} from '../../sw-patch'
 import {
   parseDoughSampleMap,
   parseStrudelSampleMap,
   type DoughSampleMap,
   type StrudelSampleMap,
 } from '../../sw-seq'
+import {
+  isRetroOscillatorType,
+  type RetroOscillatorSettings,
+  type RetroOscillatorType,
+} from '../patches/retro'
 
 export type Beat = Fraction
 
@@ -84,11 +94,12 @@ export interface SampledInstrumentSource {
 export interface PatchInstrumentSource {
   type: 'patch'
   patchPreset: string
-  oscillatorType: OscillatorType
+  oscillatorType: OscillatorType | RetroOscillatorType
   /** Fixed number of voices in the bundled unison patch. */
   numberOfVoices?: number
   color?: NoiseColor
   interpolation?: NoiseInterpolation
+  retro?: RetroOscillatorSettings
 }
 
 export type InstrumentSource = PatchInstrumentSource | SampledInstrumentSource
@@ -132,6 +143,22 @@ const isFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
 const isPositiveInteger = (value: unknown): value is number =>
   Number.isInteger(value) && Number(value) > 0
+const isUnitInterval = (value: unknown): value is number =>
+  isFiniteNumber(value) && value >= 0 && value <= 1
+const isRetroOscillatorSettings = (value: unknown): value is RetroOscillatorSettings =>
+  isRecord(value) &&
+  isPositiveInteger(value.bitDepth) &&
+  value.bitDepth <= 24 &&
+  isPositiveInteger(value.sampleRateDivisor) &&
+  Number.isSafeInteger(value.sampleRateDivisor) &&
+  (value.dither === 0 || value.dither === 1) &&
+  isUnitInterval(value.pulseWidth) &&
+  isUnitInterval(value.triangleBias) &&
+  isFiniteNumber(value.modulationRatioIndex) &&
+  Number.isInteger(value.modulationRatioIndex) &&
+  value.modulationRatioIndex >= 0 &&
+  value.modulationRatioIndex < RETRO_MODULATION_RATIOS.length &&
+  isUnitInterval(value.phaseDepth)
 const isBeat = (value: unknown): value is Beat =>
   value instanceof Fraction && Number.isFinite(value.valueOf())
 const isNonnegativeBeat = (value: unknown): value is Beat => isBeat(value) && value.valueOf() >= 0
@@ -195,8 +222,12 @@ export const parseDawProject = (source: string): DawProject => {
           ? isRecord(lane.instrument) &&
             ((lane.instrument.type === 'patch' &&
               isString(lane.instrument.patchPreset) &&
-              isString(lane.instrument.oscillatorType) &&
-              OSCILLATOR_TYPES.includes(lane.instrument.oscillatorType as OscillatorType) &&
+              (lane.instrument.patchPreset === 'retro'
+                ? isRetroOscillatorType(lane.instrument.oscillatorType)
+                : OSCILLATOR_TYPES.includes(lane.instrument.oscillatorType as OscillatorType)) &&
+              (lane.instrument.patchPreset !== 'retro' ||
+                lane.instrument.retro === undefined ||
+                isRetroOscillatorSettings(lane.instrument.retro)) &&
               (lane.instrument.numberOfVoices === undefined ||
                 (Number.isInteger(lane.instrument.numberOfVoices) &&
                   (lane.instrument.numberOfVoices as number) >= 1 &&
@@ -292,6 +323,9 @@ export const serializeDawProject = (project: DawProject): string => {
                   ...(lane.instrument.interpolation === undefined
                     ? {}
                     : { interpolation: lane.instrument.interpolation }),
+                  ...(lane.instrument.patchPreset === 'retro' && lane.instrument.retro !== undefined
+                    ? { retro: lane.instrument.retro }
+                    : {}),
                 }
               : {
                   type: 'samples',

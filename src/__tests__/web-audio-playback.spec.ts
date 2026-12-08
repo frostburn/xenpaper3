@@ -5,6 +5,7 @@ import { DawAudioEngine } from '../daw/audio-engine'
 import type { PlaybackPlan } from '../daw/playback-plan'
 import { TempoMap } from '../daw/timeline'
 import { WebAudioPlaybackSession } from '../daw/web-audio-playback'
+import { DEFAULT_RETRO_SETTINGS } from '../patches/retro'
 
 class MockAudioParam {
   value = 0
@@ -445,6 +446,54 @@ describe('Web Audio playback session', () => {
     expect(patchFactory.mock.calls[0]?.[2]).toEqual({
       config: { color: 'blue', interpolation: 'impulse' },
     })
+  })
+
+  it('resolves the Retro preset and passes the saved modulation settings to the patch', () => {
+    const context = new MockAudioContext()
+    const plan = createPlan()
+    const lane = plan.lanes[0]!
+    if (lane.kind !== 'instrument') throw new Error('Expected instrument lane')
+    const retro = {
+      ...DEFAULT_RETRO_SETTINGS,
+      bitDepth: 3,
+      modulationRatioIndex: 4,
+      phaseDepth: 0.25,
+    }
+    const retroPlan: PlaybackPlan = {
+      ...plan,
+      lanes: [
+        {
+          ...lane,
+          instrument: {
+            type: 'patch',
+            patchPreset: 'retro',
+            oscillatorType: 'phase-triangle',
+            retro,
+          },
+        },
+      ],
+    }
+    const on = vi.fn<PlayableSynthPatch['on']>(() => (end) => end)
+    const patchFactory = vi.fn<() => PlayableSynthPatch>(() => ({
+      on,
+      dispose: () => {},
+      ready: Promise.resolve(),
+    }))
+    const session = new WebAudioPlaybackSession(context as unknown as AudioContext, retroPlan, {
+      patchFactory,
+    })
+
+    session.start()
+
+    expect(patchFactory).toHaveBeenCalledWith(
+      expect.stringContaining('RetroOscillatorNode('),
+      context,
+      {
+        config: { ...retro, oscillatorType: 'phase-triangle' },
+      },
+    )
+    expect(on).toHaveBeenCalledOnce()
+    session.dispose()
   })
 
   it('translates one pure plan into a disposable SW Patch voice', () => {
