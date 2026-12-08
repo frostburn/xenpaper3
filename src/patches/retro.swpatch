@@ -9,6 +9,7 @@ config modulationRatio: string = '1:2'
 config modulationRatioIndex: AudioSignal<Number> = null
 config phaseDepth: AudioSignal<Number> = 0.125
 config seed: number = 1
+config envelopeStep: Level = 1 / 15
 
 fn on(
     destination: AudioNode,
@@ -33,23 +34,26 @@ fn on(
         phaseDepth = phaseDepth,
         seed = seed,
     )
-    attackEnv = GainNode(gain = 0)
-    decayEnv = GainNode(gain = 1)
-
     until osc:ended:
-        osc -> attackEnv -> decayEnv -> destination
+        quantizer = QuantizerNode(step = envelopeStep)
+        attackEnv = AudioSignal(0)
+        decayEnv = GainNode(gain = 1)
+        amplitude = GainNode(gain = 0)
+        attackEnv -> decayEnv -> quantizer -> amplitude.gain
+        osc -> amplitude -> destination
         pitch -> osc.detune
 
     osc.start(start)
 
-    @(start) attackEnv.gain = 0
-    @(start + attack; linear) attackEnv.gain = velocity
+    @(start) attackEnv.offset = 0
+    @(start + attack; linear) attackEnv.offset = velocity
 
     @(start + attack) decayEnv.gain = 1
     @(start + attack; target decay) decayEnv.gain = sustain
 
     ret once fn off(end: Instant):
-        @(end; hold) attackEnv.gain
+        @(end; hold) attackEnv.offset
+        @(end; hold) decayEnv.gain
         @(end; target release) decayEnv.gain = 0
 
         cutOff = end + 5 * release

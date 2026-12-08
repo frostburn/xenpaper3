@@ -99,6 +99,16 @@ class SwPatchAtodbProcessor extends SwPatchWorkletProcessor {
 class SwPatchDbtoaProcessor extends SwPatchWorkletProcessor {
   transform(value) { return 10 ** (value / 20) }
 }
+class SwPatchQuantizerProcessor extends SwPatchWorkletProcessor {
+  constructor({ processorOptions }) {
+    super()
+    this.step = processorOptions.step
+  }
+  transform(value) {
+    const units = value / this.step
+    return Number.isFinite(units) ? Math.round(units) * this.step : value
+  }
+}
 class SwPatchModuloProcessor extends SwPatchWorkletProcessor {
   transform(left, right) {
     const remainder = ((left % right) + right) % right
@@ -115,6 +125,7 @@ class SwPatchWhereProcessor extends SwPatchWorkletProcessor { transform(test, ye
 registerProcessor('sw-patch-invert', SwPatchInvertProcessor)
 registerProcessor('sw-patch-atodb', SwPatchAtodbProcessor)
 registerProcessor('sw-patch-dbtoa', SwPatchDbtoaProcessor)
+registerProcessor('sw-patch-quantizer', SwPatchQuantizerProcessor)
 registerProcessor('sw-patch-modulo', SwPatchModuloProcessor)
 registerProcessor('sw-patch-less-than', SwPatchLessThanProcessor)
 registerProcessor('sw-patch-greater-than', SwPatchGreaterThanProcessor)

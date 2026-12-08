@@ -65,6 +65,27 @@ function renderRetro(
 }
 
 describe('SW Patch audio worklets', () => {
+  it('quantizes signed amplitudes per channel and preserves silence', () => {
+    const quantizer = createProcessor('quantizer', { processorOptions: { step: 0.25 } })
+    const left = new Float32Array(4)
+    const right = new Float32Array(4)
+    const output = [[left, right]]
+
+    expect(
+      quantizer.process(
+        [[Float32Array.of(0, 0.12, 0.28, 1.15), Float32Array.of(-0.74, -0.22, -0.51, 0)]],
+        output,
+      ),
+    ).toBe(true)
+    expect(left).toEqual(Float32Array.of(0, 0, 0.25, 1.25))
+    expect(right).toEqual(Float32Array.of(-0.75, -0.25, -0.5, 0))
+    quantizer.process([[]], output)
+    expect(left).toEqual(new Float32Array(4))
+    expect(right).toEqual(new Float32Array(4))
+    quantizer.port.onmessage({ data: 'stop' })
+    expect(quantizer.process([[]], output)).toBe(false)
+  })
+
   it('reads stereo, mono and disconnected ports across render blocks', () => {
     const power = createProcessor('pow')
     const output = [new Float32Array(2), new Float32Array(2)]

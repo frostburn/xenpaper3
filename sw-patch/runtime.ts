@@ -609,8 +609,15 @@ export class PatchRuntime {
     return node
   }
 
-  private createMathWorklet(name: string, numberOfInputs = 1): AudioWorkletNode {
-    const node = new AudioWorkletNode(this.context, name, { numberOfInputs })
+  private createMathWorklet(
+    name: string,
+    numberOfInputs = 1,
+    processorOptions?: AudioWorkletNodeOptions['processorOptions'],
+  ): AudioWorkletNode {
+    const node = new AudioWorkletNode(this.context, name, {
+      numberOfInputs,
+      ...(processorOptions ? { processorOptions } : {}),
+    })
     this.registerCleanup(() => node.port.postMessage('stop'))
     return node
   }
@@ -653,7 +660,18 @@ export class PatchRuntime {
     this.root.set('AperiodicOscillator', (...args: unknown[]) =>
       this.makeAperiodicOscillator(AperiodicOscillator, args),
     )
-    this.root.set('AudioSignal', this.createAndStartAudioSignal.bind(this))
+    this.root.set('AudioSignal', (value: unknown) => {
+      const source = this.createAndStartAudioSignal(value)
+      this.registerCleanup(() => source.stop?.())
+      return source
+    })
+    this.root.set('QuantizerNode', (options?: { step?: unknown }) => {
+      const step = Number(options?.step ?? 1 / 15)
+      if (!Number.isFinite(step) || step <= 0) {
+        throw new RangeError('QuantizerNode step must be a positive, finite number')
+      }
+      return this.createMathWorklet('sw-patch-quantizer', 1, { step })
+    })
     this.root.set('TimeNode', () => this.createUtilitySource('sw-patch-time'))
     this.root.set('PhaserNode', (...args: unknown[]) =>
       this.createUtilitySource('sw-patch-phaser', args),

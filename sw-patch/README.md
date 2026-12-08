@@ -150,6 +150,16 @@ Utility sources schedule their start and stop on the audio clock, including duri
 offline WAV rendering. Calling `stop()` again before the source ends replaces its
 scheduled stop time.
 
+`QuantizerNode(step = 1 / 15)` rounds each input sample to the nearest multiple
+of a positive amplitude step. It processes each channel independently and works
+on both signed audio and control signals. Zero stays at zero. For example,
+`step = 1 / 15` gives a unipolar envelope 16 levels from silence to unity.
+
+```swpatch
+quantizer = QuantizerNode(step = 1 / 15)
+envelope -> quantizer -> voice.gain
+```
+
 ### Retro oscillator
 
 `RetroOscillatorNode()` is a mono scheduled source. It reads `frequency` (440 Hz),
@@ -200,8 +210,10 @@ osc -> destination
 osc.start(start)
 ```
 
-The bundled [`retro.swpatch`](../src/patches/retro.swpatch) adds a note envelope
-and exposes the waveforms through its `oscillatorType` setting. Select
+The bundled [`retro.swpatch`](../src/patches/retro.swpatch) uses `QuantizerNode`
+on the ADSR gain signal. `envelopeStep` defaults to `1 / 15` and is independent
+of oscillator `bitDepth`. The patch exposes the waveforms through its
+`oscillatorType` setting. Select
 **Retro** in the app's `/patch-testing` view to audition them and change the
 settings while holding a note. The waveform display shows the signal before delay.
 In the DAW, choose **Retro** under a pitched lane's **Instrument sound source**
