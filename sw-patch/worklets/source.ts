@@ -342,16 +342,15 @@ class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
       { name: 'detune', defaultValue: 0 },
       { name: 'pulseWidth', defaultValue: 0.5, minValue: 0, maxValue: 1 },
       { name: 'triangleBias', defaultValue: 0.5, minValue: 0, maxValue: 1 },
+      { name: 'dither', defaultValue: 0, minValue: 0, maxValue: 1 },
+      { name: 'sampleRateDivisor', defaultValue: 1, minValue: 0, maxValue: Number.MAX_SAFE_INTEGER },
+      { name: 'bitDepth', defaultValue: 8, minValue: 0, maxValue: 24 },
     ]
   }
   constructor({ processorOptions }) {
     super()
-    const { type, alignment, sampleRateDivisor, bitDepth, seed } = processorOptions
+    const { type, seed } = processorOptions
     this.type = type
-    this.dither = alignment === 'dither'
-    this.divisor = sampleRateDivisor
-    this.internalRate = sampleRate / this.divisor
-    this.levelSteps = 2 ** bitDepth - 1
     this.cycleLength = 0
     this.position = 0
     this.frame = 0
@@ -362,7 +361,7 @@ class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
       let state = seed
       this.table = Float32Array.from({ length: 32 }, () => {
         state = (Math.imul(state, 1664525) + 1013904223) >>> 0
-        return this.quantize(state / 0x80000000 - 1)
+        return state / 0x80000000 - 1
       })
     }
   }
@@ -379,13 +378,17 @@ class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
     const frequency = audioParamAt(parameters.frequency, sample)
     const detune = audioParamAt(parameters.detune, sample)
     const hertz = frequency > 0 ? frequency * 2 ** (detune / 1200) : 0
+    this.divisor = Math.max(1, Math.round(audioParamAt(parameters.sampleRateDivisor, sample)))
+    this.dither = audioParamAt(parameters.dither, sample) >= 0.5
+    const bitDepth = Math.max(1, Math.round(audioParamAt(parameters.bitDepth, sample)))
+    this.levelSteps = 2 ** bitDepth - 1
     this.position = 0
     this.silent = !(hertz > 0)
     if (this.silent) {
       this.cycleLength = 1
       return
     }
-    const period = Math.min(Number.MAX_SAFE_INTEGER, Math.max(2, this.internalRate / hertz))
+    const period = Math.min(Number.MAX_SAFE_INTEGER, Math.max(2, sampleRate / this.divisor / hertz))
     const length = this.align(period)
     this.cycleLength = length
     if (this.type === 'pulse') {
@@ -412,16 +415,16 @@ class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
       case 'noise': return this.noise
       case 'cycling-noise': {
         const bin = Math.floor(position * this.table.length / this.cycleLength)
-        return this.table[bin]
+        return this.quantize(this.table[bin])
       }
     }
   }
   valueAt(_time, sample, parameters) {
-    if (this.divisor === 1) return this.internalSample(sample, parameters)
     if (this.frame === 0) {
       this.previous = this.current
       this.current = this.internalSample(sample, parameters)
     }
+    if (this.divisor === 1) return this.current
     // Interpolate one internal sample behind so future modulation is never read early.
     const value = this.previous + (this.current - this.previous) * (this.frame / this.divisor)
     if (++this.frame === this.divisor) this.frame = 0

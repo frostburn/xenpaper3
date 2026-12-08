@@ -1,9 +1,10 @@
 config oscillatorType: string = 'pulse'
 config alignment: string = 'dither'
-config sampleRateDivisor: number = 4
-config bitDepth: number = 6
-config pulseWidth: Level = 50%
-config triangleBias: Level = 50%
+config dither: AudioSignal<Level> = null
+config sampleRateDivisor: AudioSignal<Number> = 4
+config bitDepth: AudioSignal<Number> = 6
+config pulseWidth: AudioSignal<Level> = 50%
+config triangleBias: AudioSignal<Level> = 50%
 config seed: number = 1
 
 fn on(
@@ -19,6 +20,7 @@ fn on(
     osc = RetroOscillatorNode(
         type = oscillatorType,
         alignment = alignment,
+        dither = dither,
         sampleRateDivisor = sampleRateDivisor,
         bitDepth = bitDepth,
         pulseWidth = pulseWidth,

@@ -153,7 +153,7 @@ scheduled stop time.
 ### Retro oscillator
 
 `RetroOscillatorNode()` is a mono scheduled source. It reads `frequency` (440 Hz),
-`detune` (0 cents), and the relevant shape parameter at the start of each cycle.
+`detune` (0 cents), and its shape and resolution parameters at the start of each cycle.
 Each cycle takes a whole number of internal samples, with a minimum of two.
 A frequency of zero yields silence when the current cycle ends.
 
@@ -169,10 +169,14 @@ to the nearest internal sample. `alignment = 'dither'` randomly chooses between
 the two neighboring sample counts, with the probability of rounding up equal to
 the fractional part. The split is calculated from that cycle's actual length.
 
-`bitDepth` sets the number of amplitude bits (1–24, default 8).
+`bitDepth` sets the number of amplitude bits (1–24, default 8). Pulse uses the two
+endpoints at any bit depth.
 `sampleRateDivisor` is a positive integer (default 1). For example, `4` generates
 one internal sample every four context frames. With a divisor above one, the
 oscillator interpolates between quantized values with a one-internal-sample delay.
+Both settings are AudioParams. The `dither` AudioParam selects rounding at `0`
+and dithering at `1`. Its initial value comes from `alignment` unless supplied
+explicitly. Constructor values for these parameters can also be audio signals.
 
 ```swpatch
 osc = RetroOscillatorNode(type = 'triangle', triangleBias = 25%,
@@ -184,7 +188,8 @@ osc.start(start)
 
 The bundled [`retro.swpatch`](../src/patches/retro.swpatch) adds a note envelope
 and exposes all four waveforms through its `oscillatorType` setting. Select
-**Retro** in the app's `/patch-testing` view to audition them.
+**Retro** in the app's `/patch-testing` view to audition them and change the
+settings while holding a note. The waveform display shows the signal before delay.
 
 Comparisons involving an audio signal (`<`, `>`, `<=`, `>=`, `==`, and `!=`)
 produce a signal whose samples are `0` or `1`. The `%` operator also works at

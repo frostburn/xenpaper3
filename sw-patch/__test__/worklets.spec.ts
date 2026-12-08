@@ -35,16 +35,9 @@ function createProcessor(name: string, options: AudioWorkletNodeOptions = {}, cu
 
 const playing = { startTime: Float32Array.of(0), stopped: Float32Array.of(0) }
 
-function retroOscillator(type: string, processorOptions: Record<string, unknown> = {}) {
+function retroOscillator(type: string, seed = 1) {
   return createProcessor('retro-oscillator', {
-    processorOptions: {
-      type,
-      alignment: 'round',
-      sampleRateDivisor: 1,
-      bitDepth: 8,
-      seed: 1,
-      ...processorOptions,
-    },
+    processorOptions: { type, seed },
   })
 }
 
@@ -61,6 +54,9 @@ function renderRetro(
     detune: Float32Array.of(0),
     pulseWidth: Float32Array.of(0.5),
     triangleBias: Float32Array.of(0.5),
+    dither: Float32Array.of(0),
+    sampleRateDivisor: Float32Array.of(1),
+    bitDepth: Float32Array.of(8),
     ...parameters,
   })
   return output
@@ -178,8 +174,8 @@ describe('SW Patch audio worklets', () => {
         .mockReturnValueOnce(0.2) // 5.25 -> 6 samples, with 3 exact high samples
         .mockReturnValueOnce(0.8) // 5.25 -> 5 samples
         .mockReturnValueOnce(0.75) // 2.5 -> 2 high samples
-      const pulse = retroOscillator('pulse', { alignment: 'dither' })
-      const output = renderRetro(pulse, 16, sampleRate / 5.25)
+      const pulse = retroOscillator('pulse')
+      const output = renderRetro(pulse, 16, sampleRate / 5.25, { dither: Float32Array.of(1) })
       expect(output).toEqual(
         Float32Array.of(1, 1, 1, -1, -1, 1, 1, 1, -1, -1, -1, 1, 1, -1, -1, -1),
       )
@@ -190,8 +186,9 @@ describe('SW Patch audio worklets', () => {
   })
 
   it('moves the triangle peak on the grid and quantizes both slopes', () => {
-    const triangle = retroOscillator('triangle', { bitDepth: 2 })
+    const triangle = retroOscillator('triangle')
     const output = renderRetro(triangle, 10, sampleRate / 5, {
+      bitDepth: Float32Array.of(2),
       triangleBias: Float32Array.of(0.4, 0, 0, 0, 0, 0.6, 0, 0, 0, 0),
     })
     expect(output).toEqual(
@@ -203,9 +200,10 @@ describe('SW Patch audio worklets', () => {
     const random = vi.spyOn(Math, 'random')
     try {
       random.mockReturnValueOnce(0.25).mockReturnValueOnce(0.75)
-      const noise = retroOscillator('noise', { bitDepth: 1, sampleRateDivisor: 2 })
-      const first = renderRetro(noise, 3, 12_000)
-      const second = renderRetro(noise, 5, 12_000)
+      const noise = retroOscillator('noise')
+      const settings = { bitDepth: Float32Array.of(1), sampleRateDivisor: Float32Array.of(2) }
+      const first = renderRetro(noise, 3, 12_000, settings)
+      const second = renderRetro(noise, 5, 12_000, settings)
       expect(first).toEqual(Float32Array.of(0, -0.5, -1))
       expect(second).toEqual(Float32Array.of(-1, -1, 0, 1, 1))
       expect(random).toHaveBeenCalledTimes(2)
@@ -215,11 +213,24 @@ describe('SW Patch audio worklets', () => {
   })
 
   it('repeats seeded noise by phase as period lengths change', () => {
-    const slow = renderRetro(retroOscillator('cycling-noise', { seed: 0 }), 16, sampleRate / 8)
-    const fast = renderRetro(retroOscillator('cycling-noise', { seed: 0 }), 4, sampleRate / 4)
-    const otherSeed = renderRetro(retroOscillator('cycling-noise', { seed: 51 }), 8, sampleRate / 8)
+    const slow = renderRetro(retroOscillator('cycling-noise', 0), 16, sampleRate / 8)
+    const fast = renderRetro(retroOscillator('cycling-noise', 0), 4, sampleRate / 4)
+    const otherSeed = renderRetro(retroOscillator('cycling-noise', 51), 8, sampleRate / 8)
     expect(slow.slice(0, 8)).toEqual(slow.slice(8))
     expect(slow.slice(0, 8).filter((_, index) => index % 2 === 0)).toEqual(fast)
     expect(otherSeed).not.toEqual(slow.slice(0, 8))
+  })
+
+  it('latches bit depth and undersampling changes on an existing voice at the cycle boundary', () => {
+    const triangle = retroOscillator('triangle')
+    const first = renderRetro(triangle, 3, 12_000, { bitDepth: Float32Array.of(2) })
+    const second = renderRetro(triangle, 6, 12_000, {
+      bitDepth: Float32Array.of(1),
+      sampleRateDivisor: Float32Array.of(2),
+    })
+
+    expect(first).toEqual(Float32Array.of(-1, 1 / 3, 1))
+    // The old slope finishes in the first frame, then the new cycle starts on a 2-frame grid.
+    expect(second).toEqual(Float32Array.of(1 / 3, 1 / 3, -1 / 3, -1, 0, 1))
   })
 })

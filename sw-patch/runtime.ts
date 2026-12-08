@@ -715,17 +715,19 @@ export class PatchRuntime {
   private createUtilitySource(name: string, args: unknown[] = []): AudioWorkletNode {
     const options = (args[0] ?? {}) as Record<string, unknown>
     const nodeOptions: AudioWorkletNodeOptions = { numberOfInputs: 0 }
+    const isRetroOscillator = name === 'sw-patch-retro-oscillator'
+    let parameterValues = options
     if (name === 'sw-patch-driven-noise') {
       nodeOptions.processorOptions = {
         color: options.color ?? 'white',
         interpolation: options.interpolation ?? 'constant',
       }
     }
-    if (name === 'sw-patch-retro-oscillator') {
+    if (isRetroOscillator) {
       const type = options.type ?? 'pulse'
       const alignment = options.alignment ?? 'round'
-      const sampleRateDivisor = Number(options.sampleRateDivisor ?? 1)
-      const bitDepth = Number(options.bitDepth ?? 8)
+      const sampleRateDivisor = options.sampleRateDivisor ?? 1
+      const bitDepth = options.bitDepth ?? 8
       const seed = Number(options.seed ?? 1)
       if (
         typeof type !== 'string' ||
@@ -736,24 +738,54 @@ export class PatchRuntime {
       if (alignment !== 'round' && alignment !== 'dither') {
         throw new RangeError(`Unknown retro oscillator alignment: ${String(alignment)}`)
       }
-      if (!Number.isSafeInteger(sampleRateDivisor) || sampleRateDivisor < 1) {
-        throw new RangeError('Retro oscillator sampleRateDivisor must be a positive integer')
+      if (!AudioSignal.is(sampleRateDivisor)) {
+        const divisor = Number(sampleRateDivisor)
+        if (!Number.isSafeInteger(divisor) || divisor < 1) {
+          throw new RangeError('Retro oscillator sampleRateDivisor must be a positive integer')
+        }
       }
-      if (!Number.isInteger(bitDepth) || bitDepth < 1 || bitDepth > 24) {
-        throw new RangeError('Retro oscillator bitDepth must be an integer from 1 to 24')
+      if (!AudioSignal.is(bitDepth)) {
+        const bits = Number(bitDepth)
+        if (!Number.isInteger(bits) || bits < 1 || bits > 24) {
+          throw new RangeError('Retro oscillator bitDepth must be an integer from 1 to 24')
+        }
       }
       if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
         throw new RangeError('Retro oscillator seed must be an unsigned 32-bit integer')
       }
       nodeOptions.outputChannelCount = [1]
-      nodeOptions.processorOptions = { type, alignment, sampleRateDivisor, bitDepth, seed }
+      nodeOptions.processorOptions = { type, seed }
+      parameterValues = {
+        ...options,
+        bitDepth,
+        sampleRateDivisor,
+        dither: options.dither ?? Number(alignment === 'dither'),
+      }
     }
     const node = new AudioWorkletNode(this.context, name, nodeOptions)
     const descriptors: PropertyDescriptorMap = {}
-    for (const key of ['frequency', 'detune', 'bite', 'pulseWidth', 'triangleBias']) {
+    const parameterInputs: Array<[Connectable, AudioParam]> = []
+    const parameterNames = isRetroOscillator
+      ? [
+          'frequency',
+          'detune',
+          'pulseWidth',
+          'triangleBias',
+          'dither',
+          'sampleRateDivisor',
+          'bitDepth',
+        ]
+      : ['frequency', 'detune', 'bite']
+    for (const key of parameterNames) {
       const parameter = node.parameters.get(key)
       if (!parameter) continue
-      if (options[key] !== undefined) parameter.value = Number(options[key])
+      const value = parameterValues[key]
+      if (isRetroOscillator && AudioSignal.is(value)) {
+        parameter.value = 0
+        parameterInputs.push([value, parameter])
+      } else if (value !== undefined) {
+        parameter.value = Number(value)
+      }
       descriptors[key] = { value: parameter }
     }
     // The audio clock must own these transitions. Offline rendering can finish before
@@ -786,7 +818,14 @@ export class PatchRuntime {
     cleanup = this.registerCleanup(() => {
       node.port.onmessage = null
       stop()
+      for (const [source, parameter] of parameterInputs) disconnectEdge(source, parameter)
     })
+    try {
+      for (const [source, parameter] of parameterInputs) source.connect(parameter)
+    } catch (error) {
+      cleanup()
+      throw error
+    }
     return node
   }
 

@@ -68,10 +68,12 @@ class MockConstantSourceNode {
   start = vi.fn<() => void>()
   stop = vi.fn<(when?: number) => void>()
   offset = {
+    value: 0,
     setTargetAtTime: vi.fn<(value: number, startTime: number, timeConstant: number) => void>(),
   }
 
-  constructor() {
+  constructor(_context: MockAudioContext, options?: ConstantSourceOptions) {
+    this.offset.value = options?.offset ?? 1
     sources.push(this)
   }
 }
@@ -201,6 +203,42 @@ describe('PatchTestingView', () => {
 
     expect(synthOn.mock.calls[0]?.slice(4)).toEqual([0.01, 0.5, 0.7, 0.1])
     wrapper.unmount()
+  })
+
+  it('updates the live Retro settings without recreating a held note', async () => {
+    const wrapper = mount(PatchTestingView)
+    await flushPromises()
+    await wrapper.get('#synth-patch').setValue('retro')
+    await flushPromises()
+
+    expect(createPatch.mock.lastCall).toBeDefined()
+    const { config } = createPatch.mock.lastCall![2] as {
+      config: Record<string, MockConstantSourceNode>
+    }
+    const off = vi.fn<NoteOff>(() => 2)
+    synthOn.mockReturnValueOnce(off)
+    dispatchKey('keydown', 65)
+    await flushPromises()
+
+    await wrapper.get('#retro-bit-depth').setValue('3')
+    await wrapper.get('#retro-undersampling').setValue('8')
+    await wrapper.get('#retro-alignment').setValue('0')
+    await wrapper.get('#retro-pulse-width').setValue('0.25')
+    expect(config.bitDepth?.offset.value).toBe(3)
+    expect(config.sampleRateDivisor?.offset.value).toBe(8)
+    expect(config.dither?.offset.value).toBe(0)
+    expect(config.pulseWidth?.offset.value).toBe(0.25)
+    expect(createPatch).toHaveBeenCalledTimes(3)
+    expect(synthOn).toHaveBeenCalledOnce()
+    expect(off).not.toHaveBeenCalled()
+
+    await wrapper.get('#oscillator-type').setValue('triangle')
+    await flushPromises()
+    expect(wrapper.find('#retro-pulse-width').exists()).toBe(false)
+    await wrapper.get('#retro-triangle-bias').setValue('0.7')
+    expect(config.triangleBias?.offset.value).toBe(0.7)
+    wrapper.unmount()
+    expect(config.pulseWidth?.stop).toHaveBeenCalledOnce()
   })
 
   it('recreates and disposes the synth when its oscillator config changes', async () => {
