@@ -161,6 +161,8 @@ A frequency of zero yields silence when the current cycle ends.
 | --- | --- |
 | `'pulse'` (default) | High for `pulseWidth` of the cycle, then low. The default is `50%` and the range includes `0%` and `100%`. |
 | `'triangle'` | Ascends for `triangleBias` of the cycle, then descends. `50%` is symmetric. Each section takes at least one internal sample. |
+| `'ring-triangle'` | Multiplies a triangle carrier by a bipolar triangle modulator. |
+| `'phase-triangle'` | Shifts the triangle carrier's phase by the modulator times `phaseDepth` (default `0.125` carrier cycles). |
 | `'noise'` | Holds a fresh random amplitude for each cycle. Pitch sets the rate of these changes. |
 | `'cycling-noise'` | Repeats a 32-value noise table indexed by phase. An unsigned 32-bit `seed` selects the timbre and defaults to `1`. |
 
@@ -168,6 +170,18 @@ A frequency of zero yields silence when the current cycle ends.
 to the nearest internal sample. `alignment = 'dither'` randomly chooses between
 the two neighboring sample counts, with the probability of rounding up equal to
 the fractional part. The split is calculated from that cycle's actual length.
+
+For both modulated triangles, `frequency` sets the rate of the full repeating
+system. At `modulationRatio = '2:3'`, the carrier traverses two cycles and the
+symmetric modulator traverses three in the same aligned period. `triangleBias`
+sets the carrier's rise fraction. Both waves are evaluated at each internal
+sample, and amplitude quantization is applied after modulation. Ratio changes
+and phase-depth changes take effect at the beginning of the next shared period.
+
+`modulationRatio` accepts `'1:2'` (default), `'1:3'`, `'1:4'`, `'1:5'`, `'2:3'`,
+`'2:5'`, `'3:4'`, `'3:5'`, and `'4:5'`. Automate `modulationRatioIndex` with
+values `0` through `8` in that order. `phaseDepth` accepts values from `0` to
+`1` carrier cycle.
 
 `bitDepth` sets the number of amplitude bits (1–24, default 8). Pulse uses the two
 endpoints at any bit depth.
@@ -187,7 +201,7 @@ osc.start(start)
 ```
 
 The bundled [`retro.swpatch`](../src/patches/retro.swpatch) adds a note envelope
-and exposes all four waveforms through its `oscillatorType` setting. Select
+and exposes the waveforms through its `oscillatorType` setting. Select
 **Retro** in the app's `/patch-testing` view to audition them and change the
 settings while holding a note. The waveform display shows the signal before delay.
 

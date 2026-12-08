@@ -5,6 +5,9 @@ config sampleRateDivisor: AudioSignal<Number> = 4
 config bitDepth: AudioSignal<Number> = 6
 config pulseWidth: AudioSignal<Level> = 50%
 config triangleBias: AudioSignal<Level> = 50%
+config modulationRatio: string = '1:2'
+config modulationRatioIndex: AudioSignal<Number> = null
+config phaseDepth: AudioSignal<Number> = 0.125
 config seed: number = 1
 
 fn on(
@@ -25,6 +28,9 @@ fn on(
         bitDepth = bitDepth,
         pulseWidth = pulseWidth,
         triangleBias = triangleBias,
+        modulationRatio = modulationRatio,
+        modulationRatioIndex = modulationRatioIndex,
+        phaseDepth = phaseDepth,
         seed = seed,
     )
     attackEnv = GainNode(gain = 0)

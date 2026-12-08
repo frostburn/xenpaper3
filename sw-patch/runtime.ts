@@ -1,7 +1,12 @@
 import { parse } from './parser.generated.js'
 import { AperiodicOscillator, UnisonOscillator } from 'aperiodic-oscillator'
 import { createAperiodicTimbres, createPeriodicTimbres } from './timbre.js'
-import { MULTI_MATH_FUNCTIONS, UNARY_MATH_FUNCTIONS, WORKLET_SOURCE } from './worklets/source.js'
+import {
+  MULTI_MATH_FUNCTIONS,
+  RETRO_MODULATION_RATIOS,
+  UNARY_MATH_FUNCTIONS,
+  WORKLET_SOURCE,
+} from './worklets/source.js'
 import type {
   Argument,
   AssignmentStatement,
@@ -729,10 +734,15 @@ export class PatchRuntime {
       const sampleRateDivisor = options.sampleRateDivisor ?? 1
       const bitDepth = options.bitDepth ?? 8
       const seed = Number(options.seed ?? 1)
-      if (
-        typeof type !== 'string' ||
-        !['pulse', 'triangle', 'noise', 'cycling-noise'].includes(type)
-      ) {
+      const types = [
+        'pulse',
+        'triangle',
+        'ring-triangle',
+        'phase-triangle',
+        'noise',
+        'cycling-noise',
+      ]
+      if (typeof type !== 'string' || !types.includes(type)) {
         throw new RangeError(`Unknown retro oscillator type: ${String(type)}`)
       }
       if (alignment !== 'round' && alignment !== 'dither') {
@@ -753,6 +763,15 @@ export class PatchRuntime {
       if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
         throw new RangeError('Retro oscillator seed must be an unsigned 32-bit integer')
       }
+      const modulationRatio = options.modulationRatio ?? '1:2'
+      const ratioIndex = RETRO_MODULATION_RATIOS.findIndex(
+        (ratio) => ratio.join(':') === modulationRatio,
+      )
+      if (ratioIndex < 0) {
+        throw new RangeError(
+          `Unknown retro oscillator modulation ratio: ${String(modulationRatio)}`,
+        )
+      }
       nodeOptions.outputChannelCount = [1]
       nodeOptions.processorOptions = { type, seed }
       parameterValues = {
@@ -760,6 +779,7 @@ export class PatchRuntime {
         bitDepth,
         sampleRateDivisor,
         dither: options.dither ?? Number(alignment === 'dither'),
+        modulationRatioIndex: options.modulationRatioIndex ?? ratioIndex,
       }
     }
     const node = new AudioWorkletNode(this.context, name, nodeOptions)
@@ -771,6 +791,8 @@ export class PatchRuntime {
           'detune',
           'pulseWidth',
           'triangleBias',
+          'modulationRatioIndex',
+          'phaseDepth',
           'dither',
           'sampleRateDivisor',
           'bitDepth',

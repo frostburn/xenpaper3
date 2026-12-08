@@ -31,6 +31,18 @@ export const UNARY_MATH_FUNCTIONS = [
 
 export const MULTI_MATH_FUNCTIONS = ['atan2', 'hypot', 'imul', 'max', 'min', 'pow'] as const
 
+export const RETRO_MODULATION_RATIOS = [
+  [1, 2],
+  [1, 3],
+  [1, 4],
+  [1, 5],
+  [2, 3],
+  [2, 5],
+  [3, 4],
+  [3, 5],
+  [4, 5],
+] as const
+
 export const WORKLET_SOURCE = `
 /** Base class for stoppable, sample-by-sample SW Patch worklets. */
 class SwPatchWorkletProcessor extends AudioWorkletProcessor {
@@ -334,6 +346,12 @@ class SwPatchRandomProcessor extends SwPatchScheduledSourceProcessor {
 function audioParamAt(values, sample) {
   return values.length === 1 ? values[0] : values[sample]
 }
+const retroModulationRatios = ${JSON.stringify(RETRO_MODULATION_RATIOS)}
+function retroTriangleAt(phase, rise) {
+  phase -= Math.floor(phase)
+  const height = rise > 0 && phase <= rise ? phase / rise : (1 - phase) / (1 - rise)
+  return 2 * height - 1
+}
 class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
   static get parameterDescriptors() {
     return [
@@ -342,6 +360,8 @@ class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
       { name: 'detune', defaultValue: 0 },
       { name: 'pulseWidth', defaultValue: 0.5, minValue: 0, maxValue: 1 },
       { name: 'triangleBias', defaultValue: 0.5, minValue: 0, maxValue: 1 },
+      { name: 'modulationRatioIndex', defaultValue: 0, minValue: 0, maxValue: retroModulationRatios.length - 1 },
+      { name: 'phaseDepth', defaultValue: 0.125, minValue: 0, maxValue: 1 },
       { name: 'dither', defaultValue: 0, minValue: 0, maxValue: 1 },
       { name: 'sampleRateDivisor', defaultValue: 1, minValue: 0, maxValue: Number.MAX_SAFE_INTEGER },
       { name: 'bitDepth', defaultValue: 8, minValue: 0, maxValue: 24 },
@@ -396,6 +416,13 @@ class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
     } else if (this.type === 'triangle') {
       const rising = length * audioParamAt(parameters.triangleBias, sample)
       this.split = this.align(Math.min(length - 1, Math.max(1, rising)))
+    } else if (this.type === 'ring-triangle' || this.type === 'phase-triangle') {
+      const ratio = Math.round(audioParamAt(parameters.modulationRatioIndex, sample))
+      const [carrierCycles, modulatorCycles] = retroModulationRatios[ratio] ?? retroModulationRatios[0]
+      this.carrierCycles = carrierCycles
+      this.modulatorCycles = modulatorCycles
+      this.triangleRise = audioParamAt(parameters.triangleBias, sample)
+      this.phaseDepth = audioParamAt(parameters.phaseDepth, sample)
     } else if (this.type === 'noise') {
       this.noise = this.quantize(Math.random() * 2 - 1)
     }
@@ -411,6 +438,17 @@ class SwPatchRetroOscillatorProcessor extends SwPatchScheduledSourceProcessor {
           ? position / this.split
           : (this.cycleLength - position) / (this.cycleLength - this.split)
         return this.quantize(2 * height - 1)
+      }
+      case 'ring-triangle':
+      case 'phase-triangle': {
+        // A single period covers both oscillators, including when dither changes its length.
+        const phase = position / this.cycleLength
+        const carrierPhase = phase * this.carrierCycles
+        const modulator = retroTriangleAt(phase * this.modulatorCycles, 0.5)
+        const value = this.type === 'ring-triangle'
+          ? retroTriangleAt(carrierPhase, this.triangleRise) * modulator
+          : retroTriangleAt(carrierPhase + this.phaseDepth * modulator, this.triangleRise)
+        return this.quantize(value)
       }
       case 'noise': return this.noise
       case 'cycling-noise': {

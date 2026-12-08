@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   createPatch,
   registerMathWorklets,
+  RETRO_MODULATION_RATIOS,
   type NoteOff,
   type PlayableSynthPatch,
   type RuntimeOptions,
@@ -18,7 +19,18 @@ import SOFT_NATIVE_PATCH from '../patches/soft-native.swpatch?raw'
 
 const standardOscillatorTypes = ['sine', 'square', 'sawtooth', 'triangle'] as const
 const softOscillatorTypes = ['triangle', 'sawtooth', 'square', 'parabolic'] as const
-const retroOscillatorTypes = ['pulse', 'triangle', 'noise', 'cycling-noise'] as const
+const retroOscillatorTypes = [
+  'pulse',
+  'triangle',
+  'ring-triangle',
+  'phase-triangle',
+  'noise',
+  'cycling-noise',
+] as const
+const modulatedTriangleLabels = {
+  'ring-triangle': 'Ring-modulated triangle',
+  'phase-triangle': 'Phase-modulated triangle',
+} as const
 type OscillatorType =
   | (typeof softOscillatorTypes)[number]
   | (typeof standardOscillatorTypes)[number]
@@ -43,6 +55,8 @@ const retroSettings = reactive({
   dither: 1,
   pulseWidth: 0.5,
   triangleBias: 0.5,
+  modulationRatioIndex: 0,
+  phaseDepth: 0.125,
 })
 const retroSettingsKeys = Object.keys(retroSettings) as (keyof typeof retroSettings)[]
 let retroSignals: Record<keyof typeof retroSettings, ConstantSourceNode> | undefined
@@ -67,6 +81,12 @@ let synth: PlayableSynthPatch | undefined
 let activeSynthPatch: SynthPatch
 const synthPatchModel = ref<SynthPatch>('bass')
 const oscillatorTypeModel = ref<OscillatorType>('sawtooth')
+const isModulatedTriangle = (type: OscillatorType) =>
+  type === 'ring-triangle' || type === 'phase-triangle'
+const oscillatorTypeLabel = (type: OscillatorType) =>
+  isModulatedTriangle(type)
+    ? modulatedTriangleLabels[type]
+    : type.charAt(0).toUpperCase() + type.slice(1).replace('-', ' ')
 const oscillatorTypeOptions = computed<readonly OscillatorType[]>(() => {
   if (synthPatchModel.value === 'soft') return softOscillatorTypes
   if (synthPatchModel.value === 'retro') return retroOscillatorTypes
@@ -269,7 +289,7 @@ onUnmounted(() => {
   <label for="oscillator-type">Oscillator type</label>
   <select id="oscillator-type" v-model="oscillatorTypeModel">
     <option v-for="type in oscillatorTypeOptions" :key="type" :value="type">
-      {{ type.charAt(0).toUpperCase() + type.slice(1).replace('-', ' ') }}
+      {{ oscillatorTypeLabel(type) }}
     </option>
   </select>
   <fieldset v-if="synthPatchModel === 'retro'" class="retro-settings">
@@ -315,7 +335,7 @@ onUnmounted(() => {
       />
       <output for="retro-pulse-width">{{ Math.round(retroSettings.pulseWidth * 100) }}%</output>
     </div>
-    <div v-else-if="oscillatorTypeModel === 'triangle'">
+    <div v-else-if="oscillatorTypeModel === 'triangle' || isModulatedTriangle(oscillatorTypeModel)">
       <label for="retro-triangle-bias">Triangle rise</label>
       <input
         id="retro-triangle-bias"
@@ -326,6 +346,28 @@ onUnmounted(() => {
         step="0.01"
       />
       <output for="retro-triangle-bias">{{ Math.round(retroSettings.triangleBias * 100) }}%</output>
+    </div>
+    <div v-if="isModulatedTriangle(oscillatorTypeModel)">
+      <label for="retro-modulation-ratio">Carrier : modulator</label>
+      <select id="retro-modulation-ratio" v-model="retroSettings.modulationRatioIndex">
+        <option v-for="(ratio, index) in RETRO_MODULATION_RATIOS" :key="index" :value="index">
+          {{ ratio.join(':') }}
+        </option>
+      </select>
+    </div>
+    <div v-if="oscillatorTypeModel === 'phase-triangle'">
+      <label for="retro-phase-depth">Phase depth</label>
+      <input
+        id="retro-phase-depth"
+        v-model.number="retroSettings.phaseDepth"
+        type="range"
+        min="0"
+        max="1"
+        step="0.005"
+      />
+      <output for="retro-phase-depth"
+        >{{ Math.round(retroSettings.phaseDepth * 1000) / 10 }}% of a cycle</output
+      >
     </div>
   </fieldset>
   <label for="delay-time">Delay time</label>

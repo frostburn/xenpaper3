@@ -8,6 +8,7 @@ export {
   PatchRuntime,
   registerMathWorklets,
 } from './runtime.js'
+export { RETRO_MODULATION_RATIOS } from './worklets/source.js'
 export {
   APERIODIC_TIMBRES,
   BASIC_OSCILLATOR_TYPES,
