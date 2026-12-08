@@ -150,6 +150,76 @@ Utility sources schedule their start and stop on the audio clock, including duri
 offline WAV rendering. Calling `stop()` again before the source ends replaces its
 scheduled stop time.
 
+`QuantizerNode(step = 1 / 15)` rounds each input sample to the nearest multiple
+of a positive amplitude step. It processes each channel independently and works
+on both signed audio and control signals. Zero stays at zero. For example,
+`step = 1 / 15` gives a unipolar envelope 16 levels from silence to unity.
+
+```swpatch
+quantizer = QuantizerNode(step = 1 / 15)
+envelope -> quantizer -> voice.gain
+```
+
+### Retro oscillator
+
+`RetroOscillatorNode()` is a mono scheduled source. It reads `frequency` (440 Hz),
+`detune` (0 cents), and its shape and resolution parameters at the start of each cycle.
+Each cycle takes a whole number of internal samples, with a minimum of two.
+A frequency of zero yields silence when the current cycle ends.
+
+| `type` | Waveform |
+| --- | --- |
+| `'pulse'` (default) | High for `pulseWidth` of the cycle, then low. The default is `50%` and the range includes `0%` and `100%`. |
+| `'triangle'` | Ascends for `triangleBias` of the cycle, then descends. `50%` is symmetric. Each section takes at least one internal sample. |
+| `'ring-triangle'` | Multiplies a triangle carrier by a bipolar triangle modulator. |
+| `'phase-triangle'` | Shifts the triangle carrier's phase by the modulator times `phaseDepth` (default `0.125` carrier cycles). |
+| `'noise'` | Holds a fresh random amplitude for each cycle. Pitch sets the rate of these changes. |
+| `'cycling-noise'` | Repeats a 32-value noise table indexed by phase. An unsigned 32-bit `seed` selects the timbre and defaults to `1`. |
+
+`alignment = 'round'` (default) rounds the period and the pulse or triangle split
+to the nearest internal sample. `alignment = 'dither'` randomly chooses between
+the two neighboring sample counts, with the probability of rounding up equal to
+the fractional part. The split is calculated from that cycle's actual length.
+
+For both modulated triangles, `frequency` sets the rate of the full repeating
+system. At `modulationRatio = '2:3'`, the carrier traverses two cycles and the
+symmetric modulator traverses three in the same aligned period. `triangleBias`
+sets the carrier's rise fraction. Both waves are evaluated at each internal
+sample, and amplitude quantization is applied after modulation. Ratio changes
+and phase-depth changes take effect at the beginning of the next shared period.
+
+`modulationRatio` accepts `'1:2'` (default), `'1:3'`, `'1:4'`, `'1:5'`, `'2:3'`,
+`'2:5'`, `'3:4'`, `'3:5'`, and `'4:5'`. Automate `modulationRatioIndex` with
+values `0` through `8` in that order. `phaseDepth` accepts values from `0` to
+`1` carrier cycle.
+
+`bitDepth` sets the number of amplitude bits (1–24, default 8). Pulse uses the two
+endpoints at any bit depth.
+`sampleRateDivisor` is a positive integer (default 1). For example, `4` generates
+one internal sample every four context frames. With a divisor above one, the
+oscillator interpolates between quantized values with a one-internal-sample delay.
+Both settings are AudioParams. The `dither` AudioParam selects rounding at `0`
+and dithering at `1`. Its initial value comes from `alignment` unless supplied
+explicitly. Constructor values for these parameters can also be audio signals.
+
+```swpatch
+osc = RetroOscillatorNode(type = 'triangle', triangleBias = 25%,
+    alignment = 'dither', bitDepth = 4, sampleRateDivisor = 4)
+pitch -> osc.detune
+osc -> destination
+osc.start(start)
+```
+
+The bundled [`retro.swpatch`](../src/patches/retro.swpatch) uses `QuantizerNode`
+on the ADSR gain signal. `envelopeStep` defaults to `1 / 15` and is independent
+of oscillator `bitDepth`. The patch exposes the waveforms through its
+`oscillatorType` setting. Select
+**Retro** in the app's `/patch-testing` view to audition them and change the
+settings while holding a note. The waveform display shows the signal before delay.
+In the DAW, choose **Retro** under a pitched lane's **Instrument sound source**
+to use the same waveforms and controls. The project saves the lane's Retro settings
+and uses them for playback and WAV export.
+
 Comparisons involving an audio signal (`<`, `>`, `<=`, `>=`, `==`, and `!=`)
 produce a signal whose samples are `0` or `1`. The `%` operator also works at
 audio rate and, for both signals and scalars, follows Python's modulo convention

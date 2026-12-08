@@ -12,8 +12,10 @@ import { isAppleWebKit } from '../browser'
 import DEFAULT_PATCH_SOURCE from '../patches/default.swpatch?raw'
 import UNISON_PATCH_SOURCE from '../patches/unison.swpatch?raw'
 import DRIVEN_NOISE_PATCH_SOURCE from '../patches/driven-noise.swpatch?raw'
+import RETRO_PATCH_SOURCE from '../patches/retro.swpatch?raw'
 import DRUMKIT_PATCH_SOURCE from '../patches/drumkit.swpatch?raw'
 import PING_PONG_DELAY_PATCH_SOURCE from '../patches/ping-pong-delay.swpatch?raw'
+import { DEFAULT_RETRO_SETTINGS } from '../patches/retro'
 import type { PlaybackLane, PlaybackPlan } from './playback-plan'
 import { applySpreadAutomation } from './spread-automation'
 import { applyPitchAutomation } from './web-audio-automation'
@@ -49,18 +51,24 @@ export interface WebAudioPlaybackOptions {
   readonly onEnded?: () => void
 }
 
-const defaultPatchSource = (source: string): string =>
-  source === 'default'
-    ? DEFAULT_PATCH_SOURCE
-    : source === 'unison'
-      ? UNISON_PATCH_SOURCE
-      : source === 'driven-noise'
-        ? DRIVEN_NOISE_PATCH_SOURCE
-        : source === 'drumkit'
-          ? DRUMKIT_PATCH_SOURCE
-          : source === 'ping-pong-delay'
-            ? PING_PONG_DELAY_PATCH_SOURCE
-            : source
+const defaultPatchSource = (source: string): string => {
+  switch (source) {
+    case 'default':
+      return DEFAULT_PATCH_SOURCE
+    case 'unison':
+      return UNISON_PATCH_SOURCE
+    case 'driven-noise':
+      return DRIVEN_NOISE_PATCH_SOURCE
+    case 'retro':
+      return RETRO_PATCH_SOURCE
+    case 'drumkit':
+      return DRUMKIT_PATCH_SOURCE
+    case 'ping-pong-delay':
+      return PING_PONG_DELAY_PATCH_SOURCE
+    default:
+      return source
+  }
+}
 
 const requirePlayableSynth = (patch: SynthPatch, lane: PlaybackLane): PlayableSynthPatch => {
   if (typeof (patch as Partial<PlayableSynthPatch>).on === 'function')
@@ -347,37 +355,33 @@ export class WebAudioPlaybackSession {
         }
         continue
       }
-      let spread: ConstantSourceNode | undefined
-      if (lane.instrument.patchPreset === 'unison') {
-        spread = this.context.createConstantSource()
-        this.effectSignals.push(spread)
-        const start = contextStart
-        const automation = lane.spread ?? { initialValue: 20, curves: [], changes: [] }
-        applySpreadAutomation(spread.offset, automation, start, this.plan.startTime)
-        spread.start(start)
+      const { oscillatorType, patchPreset } = lane.instrument
+      let config: Record<string, unknown>
+      switch (patchPreset) {
+        case 'unison': {
+          const spread = this.context.createConstantSource()
+          this.effectSignals.push(spread)
+          const automation = lane.spread ?? { initialValue: 20, curves: [], changes: [] }
+          applySpreadAutomation(spread.offset, automation, contextStart, this.plan.startTime)
+          spread.start(contextStart)
+          config = { oscillatorType, numberOfVoices: lane.instrument.numberOfVoices ?? 5, spread }
+          break
+        }
+        case 'driven-noise':
+          config = {
+            color: lane.instrument.color ?? 'white',
+            interpolation: lane.instrument.interpolation ?? 'constant',
+          }
+          break
+        case 'retro':
+          config = { ...DEFAULT_RETRO_SETTINGS, ...lane.instrument.retro, oscillatorType }
+          break
+        default:
+          config = { oscillatorType, aperiodic: isAperiodicTimbre(oscillatorType) }
       }
-      const patch = this.patchFactory(
-        this.resolvePatchSource(lane.instrument.patchPreset),
-        this.context,
-        {
-          config:
-            lane.instrument.patchPreset === 'unison'
-              ? {
-                  oscillatorType: lane.instrument.oscillatorType,
-                  numberOfVoices: lane.instrument.numberOfVoices ?? 5,
-                  spread,
-                }
-              : lane.instrument.patchPreset === 'driven-noise'
-                ? {
-                    color: lane.instrument.color ?? 'white',
-                    interpolation: lane.instrument.interpolation ?? 'constant',
-                  }
-                : {
-                    oscillatorType: lane.instrument.oscillatorType,
-                    aperiodic: isAperiodicTimbre(lane.instrument.oscillatorType),
-                  },
-        },
-      )
+      const patch = this.patchFactory(this.resolvePatchSource(patchPreset), this.context, {
+        config,
+      })
       const synth = requirePlayableSynth(patch, lane)
       this.synths.push(synth)
 

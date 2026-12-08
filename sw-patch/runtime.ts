@@ -1,7 +1,12 @@
 import { parse } from './parser.generated.js'
 import { AperiodicOscillator, UnisonOscillator } from 'aperiodic-oscillator'
 import { createAperiodicTimbres, createPeriodicTimbres } from './timbre.js'
-import { MULTI_MATH_FUNCTIONS, UNARY_MATH_FUNCTIONS, WORKLET_SOURCE } from './worklets/source.js'
+import {
+  MULTI_MATH_FUNCTIONS,
+  RETRO_MODULATION_RATIOS,
+  UNARY_MATH_FUNCTIONS,
+  WORKLET_SOURCE,
+} from './worklets/source.js'
 import type {
   Argument,
   AssignmentStatement,
@@ -604,8 +609,15 @@ export class PatchRuntime {
     return node
   }
 
-  private createMathWorklet(name: string, numberOfInputs = 1): AudioWorkletNode {
-    const node = new AudioWorkletNode(this.context, name, { numberOfInputs })
+  private createMathWorklet(
+    name: string,
+    numberOfInputs = 1,
+    processorOptions?: AudioWorkletNodeOptions['processorOptions'],
+  ): AudioWorkletNode {
+    const node = new AudioWorkletNode(this.context, name, {
+      numberOfInputs,
+      ...(processorOptions ? { processorOptions } : {}),
+    })
     this.registerCleanup(() => node.port.postMessage('stop'))
     return node
   }
@@ -648,7 +660,18 @@ export class PatchRuntime {
     this.root.set('AperiodicOscillator', (...args: unknown[]) =>
       this.makeAperiodicOscillator(AperiodicOscillator, args),
     )
-    this.root.set('AudioSignal', this.createAndStartAudioSignal.bind(this))
+    this.root.set('AudioSignal', (value: unknown) => {
+      const source = this.createAndStartAudioSignal(value)
+      this.registerCleanup(() => source.stop?.())
+      return source
+    })
+    this.root.set('QuantizerNode', (options?: { step?: unknown }) => {
+      const step = Number(options?.step ?? 1 / 15)
+      if (!Number.isFinite(step) || step <= 0) {
+        throw new RangeError('QuantizerNode step must be a positive, finite number')
+      }
+      return this.createMathWorklet('sw-patch-quantizer', 1, { step })
+    })
     this.root.set('TimeNode', () => this.createUtilitySource('sw-patch-time'))
     this.root.set('PhaserNode', (...args: unknown[]) =>
       this.createUtilitySource('sw-patch-phaser', args),
@@ -672,6 +695,9 @@ export class PatchRuntime {
     )
     this.root.set('DrivenNoiseNode', (...args: unknown[]) =>
       this.createUtilitySource('sw-patch-driven-noise', args),
+    )
+    this.root.set('RetroOscillatorNode', (...args: unknown[]) =>
+      this.createUtilitySource('sw-patch-retro-oscillator', args),
     )
     this.root.set('RandomNode', () => this.createUtilitySource('sw-patch-random'))
     this.root.set('where', (...values: unknown[]) => this.where(values))
@@ -712,19 +738,96 @@ export class PatchRuntime {
   private createUtilitySource(name: string, args: unknown[] = []): AudioWorkletNode {
     const options = (args[0] ?? {}) as Record<string, unknown>
     const nodeOptions: AudioWorkletNodeOptions = { numberOfInputs: 0 }
+    const isRetroOscillator = name === 'sw-patch-retro-oscillator'
+    let parameterValues = options
     if (name === 'sw-patch-driven-noise') {
       nodeOptions.processorOptions = {
         color: options.color ?? 'white',
         interpolation: options.interpolation ?? 'constant',
       }
     }
+    if (isRetroOscillator) {
+      const type = options.type ?? 'pulse'
+      const alignment = options.alignment ?? 'round'
+      const sampleRateDivisor = options.sampleRateDivisor ?? 1
+      const bitDepth = options.bitDepth ?? 8
+      const seed = Number(options.seed ?? 1)
+      const types = [
+        'pulse',
+        'triangle',
+        'ring-triangle',
+        'phase-triangle',
+        'noise',
+        'cycling-noise',
+      ]
+      if (typeof type !== 'string' || !types.includes(type)) {
+        throw new RangeError(`Unknown retro oscillator type: ${String(type)}`)
+      }
+      if (alignment !== 'round' && alignment !== 'dither') {
+        throw new RangeError(`Unknown retro oscillator alignment: ${String(alignment)}`)
+      }
+      if (!AudioSignal.is(sampleRateDivisor)) {
+        const divisor = Number(sampleRateDivisor)
+        if (!Number.isSafeInteger(divisor) || divisor < 1) {
+          throw new RangeError('Retro oscillator sampleRateDivisor must be a positive integer')
+        }
+      }
+      if (!AudioSignal.is(bitDepth)) {
+        const bits = Number(bitDepth)
+        if (!Number.isInteger(bits) || bits < 1 || bits > 24) {
+          throw new RangeError('Retro oscillator bitDepth must be an integer from 1 to 24')
+        }
+      }
+      if (!Number.isInteger(seed) || seed < 0 || seed > 0xffffffff) {
+        throw new RangeError('Retro oscillator seed must be an unsigned 32-bit integer')
+      }
+      const modulationRatio = options.modulationRatio ?? '1:2'
+      const ratioIndex = RETRO_MODULATION_RATIOS.findIndex(
+        (ratio) => ratio.join(':') === modulationRatio,
+      )
+      if (ratioIndex < 0) {
+        throw new RangeError(
+          `Unknown retro oscillator modulation ratio: ${String(modulationRatio)}`,
+        )
+      }
+      nodeOptions.outputChannelCount = [1]
+      nodeOptions.processorOptions = { type, seed }
+      parameterValues = {
+        ...options,
+        bitDepth,
+        sampleRateDivisor,
+        dither: options.dither ?? Number(alignment === 'dither'),
+        modulationRatioIndex: options.modulationRatioIndex ?? ratioIndex,
+      }
+    }
     const node = new AudioWorkletNode(this.context, name, nodeOptions)
-    const frequency = node.parameters?.get('frequency')
-    const detune = node.parameters?.get('detune')
-    const bite = node.parameters?.get('bite')
-    if (frequency && options.frequency !== undefined) frequency.value = Number(options.frequency)
-    if (detune && options.detune !== undefined) detune.value = Number(options.detune)
-    if (bite && options.bite !== undefined) bite.value = Number(options.bite)
+    const descriptors: PropertyDescriptorMap = {}
+    const parameterInputs: Array<[Connectable, AudioParam]> = []
+    const parameterNames = isRetroOscillator
+      ? [
+          'frequency',
+          'detune',
+          'pulseWidth',
+          'triangleBias',
+          'modulationRatioIndex',
+          'phaseDepth',
+          'dither',
+          'sampleRateDivisor',
+          'bitDepth',
+        ]
+      : ['frequency', 'detune', 'bite']
+    for (const key of parameterNames) {
+      const parameter = node.parameters.get(key)
+      if (!parameter) continue
+      const value = parameterValues[key]
+      if (isRetroOscillator && AudioSignal.is(value)) {
+        parameter.value = 0
+        parameterInputs.push([value, parameter])
+      } else if (value !== undefined) {
+        parameter.value = Number(value)
+      }
+      descriptors[key] = { value: parameter }
+    }
     // The audio clock must own these transitions. Offline rendering can finish before
     // an AudioWorklet's MessagePort delivers even its first start or stop command.
     const startTime = node.parameters.get('startTime')!
@@ -742,11 +845,9 @@ export class PatchRuntime {
       replaceSourceEvent(stopped, Number(when), 1)
     }
     Object.defineProperties(node, {
+      ...descriptors,
       start: { value: start },
       stop: { value: stop },
-      ...(frequency ? { frequency: { value: frequency } } : {}),
-      ...(detune ? { detune: { value: detune } } : {}),
-      ...(bite ? { bite: { value: bite } } : {}),
     })
     let cleanup = () => {}
     node.port.onmessage = ({ data }) => {
@@ -757,7 +858,14 @@ export class PatchRuntime {
     cleanup = this.registerCleanup(() => {
       node.port.onmessage = null
       stop()
+      for (const [source, parameter] of parameterInputs) disconnectEdge(source, parameter)
     })
+    try {
+      for (const [source, parameter] of parameterInputs) source.connect(parameter)
+    } catch (error) {
+      cleanup()
+      throw error
+    }
     return node
   }
 

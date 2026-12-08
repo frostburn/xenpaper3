@@ -35,7 +35,57 @@ function createProcessor(name: string, options: AudioWorkletNodeOptions = {}, cu
 
 const playing = { startTime: Float32Array.of(0), stopped: Float32Array.of(0) }
 
+function retroOscillator(type: string, seed = 1) {
+  return createProcessor('retro-oscillator', {
+    processorOptions: { type, seed },
+  })
+}
+
+function renderRetro(
+  processor: Processor,
+  frames: number,
+  frequency: number,
+  parameters: Record<string, Float32Array> = {},
+): Float32Array {
+  const output = new Float32Array(frames)
+  processor.process([], [[output]], {
+    ...playing,
+    frequency: Float32Array.of(frequency),
+    detune: Float32Array.of(0),
+    pulseWidth: Float32Array.of(0.5),
+    triangleBias: Float32Array.of(0.5),
+    modulationRatioIndex: Float32Array.of(0),
+    phaseDepth: Float32Array.of(0.125),
+    dither: Float32Array.of(0),
+    sampleRateDivisor: Float32Array.of(1),
+    bitDepth: Float32Array.of(8),
+    ...parameters,
+  })
+  return output
+}
+
 describe('SW Patch audio worklets', () => {
+  it('quantizes signed amplitudes per channel and preserves silence', () => {
+    const quantizer = createProcessor('quantizer', { processorOptions: { step: 0.25 } })
+    const left = new Float32Array(4)
+    const right = new Float32Array(4)
+    const output = [[left, right]]
+
+    expect(
+      quantizer.process(
+        [[Float32Array.of(0, 0.12, 0.28, 1.15), Float32Array.of(-0.74, -0.22, -0.51, 0)]],
+        output,
+      ),
+    ).toBe(true)
+    expect(left).toEqual(Float32Array.of(0, 0, 0.25, 1.25))
+    expect(right).toEqual(Float32Array.of(-0.75, -0.25, -0.5, 0))
+    quantizer.process([[]], output)
+    expect(left).toEqual(new Float32Array(4))
+    expect(right).toEqual(new Float32Array(4))
+    quantizer.port.onmessage({ data: 'stop' })
+    expect(quantizer.process([[]], output)).toBe(false)
+  })
+
   it('reads stereo, mono and disconnected ports across render blocks', () => {
     const power = createProcessor('pow')
     const output = [new Float32Array(2), new Float32Array(2)]
@@ -122,5 +172,140 @@ describe('SW Patch audio worklets', () => {
     parameters.stopped = Float32Array.of(1)
     expect(time.process([], [[output]], parameters)).toBe(false)
     expect(time.port.postMessage).toHaveBeenCalledExactlyOnceWith('ended')
+  })
+
+  it('latches frequency, detune and pulse width at cycle boundaries across blocks', () => {
+    const pulse = retroOscillator('pulse')
+    const first = renderRetro(pulse, 3, 8_000, {
+      pulseWidth: Float32Array.of(1 / 3, 0, 0),
+      frequency: Float32Array.of(8_000, 12_000, 12_000),
+    })
+    const second = renderRetro(pulse, 7, 8_000, {
+      detune: Float32Array.of(1200, 1200, 1200, 1200, 0, 0, 0),
+      pulseWidth: Float32Array.of(0, 0, 0, 2 / 3, 0, 0, 0),
+    })
+    expect(first).toEqual(Float32Array.of(1, 1, -1))
+    expect(second).toEqual(Float32Array.of(-1, -1, -1, 1, 1, -1, -1))
+  })
+
+  it('randomly rounds the period and pulse width at their fractional probabilities', () => {
+    const random = vi.spyOn(Math, 'random')
+    try {
+      random
+        .mockReturnValueOnce(0.3) // 5.25 -> 5 samples
+        .mockReturnValueOnce(0.25) // 2.5 -> 3 high samples
+        .mockReturnValueOnce(0.2) // 5.25 -> 6 samples, with 3 exact high samples
+        .mockReturnValueOnce(0.8) // 5.25 -> 5 samples
+        .mockReturnValueOnce(0.75) // 2.5 -> 2 high samples
+      const pulse = retroOscillator('pulse')
+      const output = renderRetro(pulse, 16, sampleRate / 5.25, { dither: Float32Array.of(1) })
+      expect(output).toEqual(
+        Float32Array.of(1, 1, 1, -1, -1, 1, 1, 1, -1, -1, -1, 1, 1, -1, -1, -1),
+      )
+      expect(random).toHaveBeenCalledTimes(5)
+    } finally {
+      random.mockRestore()
+    }
+  })
+
+  it('moves the triangle peak on the grid and quantizes both slopes', () => {
+    const triangle = retroOscillator('triangle')
+    const output = renderRetro(triangle, 10, sampleRate / 5, {
+      bitDepth: Float32Array.of(2),
+      triangleBias: Float32Array.of(0.4, 0, 0, 0, 0, 0.6, 0, 0, 0, 0),
+    })
+    expect(output).toEqual(
+      Float32Array.of(-1, 1 / 3, 1, 1 / 3, -1 / 3, -1, -1 / 3, 1 / 3, 1, 1 / 3),
+    )
+  })
+
+  it('interpolates between quantized noise samples across blocks', () => {
+    const random = vi.spyOn(Math, 'random')
+    try {
+      random.mockReturnValueOnce(0.25).mockReturnValueOnce(0.75)
+      const noise = retroOscillator('noise')
+      const settings = { bitDepth: Float32Array.of(1), sampleRateDivisor: Float32Array.of(2) }
+      const first = renderRetro(noise, 3, 12_000, settings)
+      const second = renderRetro(noise, 5, 12_000, settings)
+      expect(first).toEqual(Float32Array.of(0, -0.5, -1))
+      expect(second).toEqual(Float32Array.of(-1, -1, 0, 1, 1))
+      expect(random).toHaveBeenCalledTimes(2)
+    } finally {
+      random.mockRestore()
+    }
+  })
+
+  it('repeats seeded noise by phase as period lengths change', () => {
+    const slow = renderRetro(retroOscillator('cycling-noise', 0), 16, sampleRate / 8)
+    const fast = renderRetro(retroOscillator('cycling-noise', 0), 4, sampleRate / 4)
+    const otherSeed = renderRetro(retroOscillator('cycling-noise', 51), 8, sampleRate / 8)
+    expect(slow.slice(0, 8)).toEqual(slow.slice(8))
+    expect(slow.slice(0, 8).filter((_, index) => index % 2 === 0)).toEqual(fast)
+    expect(otherSeed).not.toEqual(slow.slice(0, 8))
+  })
+
+  it('latches bit depth and undersampling changes on an existing voice at the cycle boundary', () => {
+    const triangle = retroOscillator('triangle')
+    const first = renderRetro(triangle, 3, 12_000, { bitDepth: Float32Array.of(2) })
+    const second = renderRetro(triangle, 6, 12_000, {
+      bitDepth: Float32Array.of(1),
+      sampleRateDivisor: Float32Array.of(2),
+    })
+
+    expect(first).toEqual(Float32Array.of(-1, 1 / 3, 1))
+    // The old slope finishes in the first frame, then the new cycle starts on a 2-frame grid.
+    expect(second).toEqual(Float32Array.of(1 / 3, 1 / 3, -1 / 3, -1, 0, 1))
+  })
+
+  it('quantizes the ring-modulated product without quantizing either triangle first', () => {
+    const ring = retroOscillator('ring-triangle')
+    const output = renderRetro(ring, 5, sampleRate / 16, { bitDepth: Float32Array.of(2) })
+
+    // At frame 2 the raw product is -0.5 * 0. Quantizing the inputs first would make it negative.
+    expect(output).toEqual(Float32Array.of(1, 1 / 3, 1 / 3, -1 / 3, 1 / 3))
+  })
+
+  it('uses the bipolar modulator to wrap carrier phase and samples depth once per shared period', () => {
+    const phase = retroOscillator('phase-triangle')
+    const output = renderRetro(phase, 16, sampleRate / 8, {
+      bitDepth: Float32Array.of(3),
+      phaseDepth: Float32Array.from({ length: 16 }, (_, index) => (index === 0 ? 0.125 : 0)),
+    })
+
+    expect(output.slice(0, 8)).toEqual(
+      Float32Array.of(-3 / 7, -3 / 7, 3 / 7, 3 / 7, 3 / 7, 3 / 7, -3 / 7, -3 / 7),
+    )
+    expect(output.slice(8)).toEqual(
+      Float32Array.of(-1, -3 / 7, 1 / 7, 3 / 7, 1, 3 / 7, 1 / 7, -3 / 7),
+    )
+  })
+
+  it('dithers only the shared period and latches a new ratio at its boundary across blocks', () => {
+    const random = vi.spyOn(Math, 'random')
+    try {
+      random.mockReturnValueOnce(0.8).mockReturnValueOnce(0.15)
+      const ring = retroOscillator('ring-triangle')
+      const frequency = sampleRate / 10.25
+      const settings = { bitDepth: Float32Array.of(2), dither: Float32Array.of(1) }
+      const first = renderRetro(ring, 5, frequency, {
+        ...settings,
+        modulationRatioIndex: Float32Array.of(4, 8, 8, 8, 8), // Start at 2:3 and request 4:5.
+      })
+      const second = renderRetro(ring, 16, frequency, {
+        ...settings,
+        modulationRatioIndex: Float32Array.of(8),
+      })
+
+      expect(first).toEqual(Float32Array.of(1, -1 / 3, 1 / 3, -1 / 3, 1 / 3))
+      expect(second.slice(0, 5)).toEqual(Float32Array.of(-1, 1 / 3, -1 / 3, 1 / 3, -1 / 3))
+      const nextPeriod = renderRetro(retroOscillator('ring-triangle'), 11, sampleRate / 11, {
+        bitDepth: settings.bitDepth,
+        modulationRatioIndex: Float32Array.of(8),
+      })
+      expect(second.slice(5)).toEqual(nextPeriod)
+      expect(random).toHaveBeenCalledTimes(2)
+    } finally {
+      random.mockRestore()
+    }
   })
 })

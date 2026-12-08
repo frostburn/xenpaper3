@@ -10,6 +10,7 @@ import DrumLane from '../components/daw/DrumLane.vue'
 import ClipSourcePreview from '../components/daw/ClipSourcePreview.vue'
 import XenpaperSourceHighlight from '../components/daw/XenpaperSourceHighlight.vue'
 import XenpaperSourceEditor from '../components/daw/XenpaperSourceEditor.vue'
+import { DEFAULT_RETRO_SETTINGS } from '../patches/retro'
 import {
   OSCILLATOR_TYPES,
   beat,
@@ -1758,7 +1759,7 @@ describe('DawView', () => {
     await wrapper.get('[aria-label="Edit sound and source for Instrument 1"]').trigger('click')
 
     expect(wrapper.get('fieldset legend').text()).toBe('Instrument sound source')
-    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(4)
+    expect(wrapper.findAll('input[type="radio"]')).toHaveLength(5)
     await wrapper.get('input[type="radio"][value="samples"]').setValue()
 
     expect(wrapper.find('[aria-label="Sampled instrument source"]').exists()).toBe(true)
@@ -1820,6 +1821,58 @@ describe('DawView', () => {
       color: 'pink',
       interpolation: 'linear',
     })
+  })
+
+  it('keeps Retro settings across instrument mode changes and project import', async () => {
+    const wrapper = mount(DawView)
+    await wrapper.get('[aria-label="Edit sound and source for Instrument 1"]').trigger('click')
+    const selectRetro = () => wrapper.get('input[type="radio"][value="retro"]').setValue()
+    await selectRetro()
+    const controls = wrapper.get('[aria-label="Retro instrument source"]')
+    const waveform = controls.get('[aria-label="Retro waveform"]')
+    expect(waveform.findAll('option').map((option) => option.element.value)).toEqual([
+      'pulse',
+      'triangle',
+      'ring-triangle',
+      'phase-triangle',
+      'noise',
+      'cycling-noise',
+    ])
+    await controls.get('input[id$="-bit-depth"]').setValue('4')
+    await controls.get('input[id$="-pulse-width"]').setValue('0.25')
+    await waveform.setValue('phase-triangle')
+    await controls.get('select[id$="-modulation-ratio"]').setValue('8')
+    await controls.get('input[id$="-phase-depth"]').setValue('0.25')
+    await wrapper.get('input[type="radio"][value="patch"]').setValue()
+    await selectRetro()
+
+    const instrument = wrapper.getComponent(PitchedLane).props('lane').instrument
+    expect(instrument).toEqual({
+      type: 'patch',
+      patchPreset: 'retro',
+      oscillatorType: 'phase-triangle',
+      retro: {
+        ...DEFAULT_RETRO_SETTINGS,
+        bitDepth: 4,
+        pulseWidth: 0.25,
+        modulationRatioIndex: 8,
+        phaseDepth: 0.25,
+      },
+    })
+    expect(wrapper.get('[aria-label="Retro waveform"]').element).toHaveProperty(
+      'value',
+      'phase-triangle',
+    )
+
+    const project = createDefaultProject()
+    const lane = project.instrumentLanes[0]! as PitchedInstrumentLane
+    lane.instrument = instrument
+    const restored = parseDawProject(serializeDawProject(project))
+    expect(restored).toEqual(project)
+    if (lane.instrument.type !== 'patch') throw new Error('Expected Retro patch')
+    lane.instrument.retro!.modulationRatioIndex = 99
+    expect(() => parseDawProject(JSON.stringify(project))).toThrow('Invalid Xenpaper project file')
+    wrapper.unmount()
   })
 
   it('preserves patch settings when toggling instrument source modes', async () => {

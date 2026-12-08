@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   createPatch,
   registerMathWorklets,
@@ -7,11 +7,20 @@ import {
   type PlayableSynthPatch,
   type RuntimeOptions,
 } from '../../sw-patch'
+import RetroOscillatorControls from '../components/RetroOscillatorControls.vue'
 import TimeDomainVisualiser from '../components/TimeDomainVisualiser.vue'
 import BASS_PATCH from '../patches/adr-bass.swpatch?raw'
 import DEFAULT_PATCH from '../patches/default.swpatch?raw'
 import PING_PONG_DELAY_PATCH from '../patches/ping-pong-delay.swpatch?raw'
 import PTOLEMY_PATCH from '../patches/ptolemy.swpatch?raw'
+import RETRO_PATCH from '../patches/retro.swpatch?raw'
+import {
+  DEFAULT_RETRO_SETTINGS,
+  RETRO_OSCILLATOR_LABELS,
+  RETRO_OSCILLATOR_TYPES,
+  isRetroOscillatorType,
+  type RetroOscillatorType,
+} from '../patches/retro'
 import SOFTSAW_PATCH from '../patches/softsaw.swpatch?raw'
 import SOFT_NATIVE_PATCH from '../patches/soft-native.swpatch?raw'
 
@@ -20,17 +29,38 @@ const softOscillatorTypes = ['triangle', 'sawtooth', 'square', 'parabolic'] as c
 type OscillatorType =
   | (typeof softOscillatorTypes)[number]
   | (typeof standardOscillatorTypes)[number]
+  | RetroOscillatorType
 
 // Dummy audio code just to get something going
 const ctx = new AudioContext({ latencyHint: 'interactive' })
 const output = new GainNode(ctx, { gain: 0.4 })
 const analyser = new AnalyserNode(ctx)
 output.connect(analyser).connect(ctx.destination)
+const retroInput = new GainNode(ctx)
+const retroAnalyser = new AnalyserNode(ctx)
+retroInput.connect(retroAnalyser)
 const delayTime = new ConstantSourceNode(ctx, { offset: 0.25 })
 const feedback = new ConstantSourceNode(ctx, { offset: 0.55 })
 const wet = new ConstantSourceNode(ctx, { offset: 0.35 })
 const Q = new ConstantSourceNode(ctx, { offset: 5 })
 for (const signal of [delayTime, feedback, wet, Q]) signal.start()
+const retroSettings = reactive({ ...DEFAULT_RETRO_SETTINGS })
+const retroSettingsKeys = Object.keys(retroSettings) as (keyof typeof retroSettings)[]
+let retroSignals: Record<keyof typeof retroSettings, ConstantSourceNode> | undefined
+const getRetroSignals = () => {
+  retroSignals ??= Object.fromEntries(
+    retroSettingsKeys.map((key) => {
+      const signal = new ConstantSourceNode(ctx, { offset: retroSettings[key] })
+      signal.start()
+      return [key, signal]
+    }),
+  ) as Record<keyof typeof retroSettings, ConstantSourceNode>
+  return retroSignals
+}
+watch(retroSettings, () => {
+  if (!retroSignals) return
+  for (const key of retroSettingsKeys) retroSignals[key].offset.value = retroSettings[key]
+})
 const inputDelay = 0.01
 let mounted = true
 let delay: AudioNode
@@ -38,9 +68,15 @@ let synth: PlayableSynthPatch | undefined
 let activeSynthPatch: SynthPatch
 const synthPatchModel = ref<SynthPatch>('bass')
 const oscillatorTypeModel = ref<OscillatorType>('sawtooth')
-const oscillatorTypeOptions = computed<readonly OscillatorType[]>(() =>
-  synthPatchModel.value === 'soft' ? softOscillatorTypes : standardOscillatorTypes,
-)
+const oscillatorTypeLabel = (type: OscillatorType) =>
+  isRetroOscillatorType(type)
+    ? RETRO_OSCILLATOR_LABELS[type]
+    : type.charAt(0).toUpperCase() + type.slice(1)
+const oscillatorTypeOptions = computed<readonly OscillatorType[]>(() => {
+  if (synthPatchModel.value === 'soft') return softOscillatorTypes
+  if (synthPatchModel.value === 'retro') return RETRO_OSCILLATOR_TYPES
+  return standardOscillatorTypes
+})
 const retiredSynths = new Map<PlayableSynthPatch, ReturnType<typeof setTimeout>>()
 
 watch(synthPatchModel, () => {
@@ -53,6 +89,7 @@ const synthPatches = {
   bass: BASS_PATCH,
   default: DEFAULT_PATCH,
   ptolemy: PTOLEMY_PATCH,
+  retro: RETRO_PATCH,
   softsaw: SOFTSAW_PATCH,
   soft: SOFT_NATIVE_PATCH,
 } as const satisfies Record<string, string>
@@ -60,7 +97,7 @@ type SynthPatch = keyof typeof synthPatches
 
 const createSynth = (patch: SynthPatch, oscillatorType: OscillatorType) =>
   createPatch(synthPatches[patch], ctx, {
-    config: { oscillatorType },
+    config: patch === 'retro' ? { oscillatorType, ...getRetroSignals() } : { oscillatorType },
   } as RuntimeOptions) as PlayableSynthPatch
 
 const retireSynth = (oldSynth: PlayableSynthPatch, after: number) => {
@@ -92,6 +129,7 @@ const patchesReady = registerMathWorklets(ctx).then(() => {
     config: { delayTime, feedback, wet },
   }) as unknown as AudioNode
   delay.connect(output)
+  retroInput.connect(delay)
   selectSynth(synthPatchModel.value, oscillatorTypeModel.value)
   return true
 })
@@ -153,6 +191,12 @@ watch([synthPatchModel, oscillatorTypeModel], async ([patch, oscillatorType]) =>
 })
 
 const handleKeyDown = (e: KeyboardEvent) => {
+  if (
+    e.target instanceof Element &&
+    e.target.closest('.retro-settings') &&
+    (e.key.length > 1 || e.key === ' ')
+  )
+    return
   if (noteOffs.has(e.keyCode) || pendingNotes.has(e.keyCode)) return
 
   if (ctx.state === 'suspended') void ctx.resume()
@@ -165,7 +209,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     const velocity = 0.8
     pitch.start()
     const commonArgs: [AudioNode, number, AudioNode, number, number, number] = [
-      delay,
+      activeSynthPatch === 'retro' ? retroInput : delay,
       ctx.currentTime + inputDelay,
       pitch,
       velocity,
@@ -211,6 +255,7 @@ onUnmounted(() => {
     retiredSynth.dispose()
   }
   retiredSynths.clear()
+  if (retroSignals) for (const signal of Object.values(retroSignals)) signal.stop()
   void ctx.close()
 })
 </script>
@@ -222,15 +267,28 @@ onUnmounted(() => {
     <option value="default">Default</option>
     <option value="bass">Bass</option>
     <option value="ptolemy">Ptolemy</option>
+    <option value="retro">Retro</option>
     <option value="softsaw">Softsaw</option>
     <option value="soft">Native Soft</option>
   </select>
   <label for="oscillator-type">Oscillator type</label>
   <select id="oscillator-type" v-model="oscillatorTypeModel">
     <option v-for="type in oscillatorTypeOptions" :key="type" :value="type">
-      {{ type.charAt(0).toUpperCase() + type.slice(1) }}
+      {{ oscillatorTypeLabel(type) }}
     </option>
   </select>
+  <fieldset
+    v-if="synthPatchModel === 'retro' && isRetroOscillatorType(oscillatorTypeModel)"
+    class="retro-settings"
+  >
+    <legend>Retro oscillator</legend>
+    <RetroOscillatorControls
+      id-prefix="retro"
+      :oscillator-type="oscillatorTypeModel"
+      :model-value="retroSettings"
+      @update:model-value="Object.assign(retroSettings, $event)"
+    />
+  </fieldset>
   <label for="delay-time">Delay time</label>
   <input id="delay-time" type="range" v-model="delayTimeModel" min="0" max="2" step="any" />
   <label for="feedback">Feedback</label>
@@ -240,13 +298,24 @@ onUnmounted(() => {
   <label for="filter-q">Filter Q</label>
   <input id="filter-q" type="range" v-model="qModel" min="0" max="20" step="any" />
   <br />
+  <p v-if="synthPatchModel === 'retro'">Waveform before delay</p>
   <TimeDomainVisualiser
-    :analyser="analyser"
+    class="patch-waveform"
+    :analyser="synthPatchModel === 'retro' ? retroAnalyser : analyser"
     :width="600"
     :height="300"
     :lineWidth="2"
-    strokeStyle="black"
+    strokeStyle="#438bce"
   />
 </template>
 
-<style scoped></style>
+<style scoped>
+.retro-settings {
+  margin-block: 0.75rem;
+}
+
+.patch-waveform {
+  max-width: 100%;
+  height: auto;
+}
+</style>

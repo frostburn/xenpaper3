@@ -1,0 +1,62 @@
+config oscillatorType: string = 'pulse'
+config alignment: string = 'dither'
+config dither: AudioSignal<Level> = null
+config sampleRateDivisor: AudioSignal<Number> = 4
+config bitDepth: AudioSignal<Number> = 6
+config pulseWidth: AudioSignal<Level> = 50%
+config triangleBias: AudioSignal<Level> = 50%
+config modulationRatio: string = '1:2'
+config modulationRatioIndex: AudioSignal<Number> = null
+config phaseDepth: AudioSignal<Number> = 0.125
+config seed: number = 1
+config envelopeStep: Level = 1 / 15
+
+fn on(
+    destination: AudioNode,
+    start: Instant,
+    pitch: AudioSignal<Pitch>,
+    velocity: Level,
+    attack: Duration = 100ms,
+    decay: Duration = 200ms,
+    sustain: Level = 70%,
+    release: Duration = 300ms,
+):
+    osc = RetroOscillatorNode(
+        type = oscillatorType,
+        alignment = alignment,
+        dither = dither,
+        sampleRateDivisor = sampleRateDivisor,
+        bitDepth = bitDepth,
+        pulseWidth = pulseWidth,
+        triangleBias = triangleBias,
+        modulationRatio = modulationRatio,
+        modulationRatioIndex = modulationRatioIndex,
+        phaseDepth = phaseDepth,
+        seed = seed,
+    )
+    until osc:ended:
+        quantizer = QuantizerNode(step = envelopeStep)
+        attackEnv = AudioSignal(0)
+        decayEnv = GainNode(gain = 1)
+        amplitude = GainNode(gain = 0)
+        attackEnv -> decayEnv -> quantizer -> amplitude.gain
+        osc -> amplitude -> destination
+        pitch -> osc.detune
+
+    osc.start(start)
+
+    @(start) attackEnv.offset = 0
+    @(start + attack; linear) attackEnv.offset = velocity
+
+    @(start + attack) decayEnv.gain = 1
+    @(start + attack; target decay) decayEnv.gain = sustain
+
+    ret once fn off(end: Instant):
+        @(end; hold) attackEnv.offset
+        @(end; hold) decayEnv.gain
+        @(end; target release) decayEnv.gain = 0
+
+        cutOff = end + 5 * release
+        osc.stop(cutOff)
+
+        ret cutOff
