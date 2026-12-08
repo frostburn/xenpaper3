@@ -44,6 +44,58 @@ function renderEnvelope(
   return result
 }
 
+function renderOscillator(type: string, shape: Record<string, Float32Array>, frequency = 1) {
+  const osc = createProcessor('oscillator', { type, carrier: 1, modulator: 3 })
+  const output = new Float32Array(400)
+  const params = {
+    startTime: Float32Array.of(0),
+    stopped: Float32Array.of(0),
+    frequency: Float32Array.of(frequency),
+    detune: Float32Array.of(0),
+    duty: Float32Array.of(0.25),
+    triangleRise: Float32Array.of(0.5),
+    modulationDepth: Float32Array.of(0),
+    ...shape,
+  }
+  osc.process([], [[output]], params)
+  return output
+}
+
+describe('automatable Chip oscillator', () => {
+  it('rounds pulse duty and triangle rise during a fractional pitch period', () => {
+    const values = (first: number, second: number) =>
+      Float32Array.from({ length: 400 }, (_, i) => (i < 160 ? first : second))
+    const pulse = renderOscillator('pulse', { duty: values(0.13, 0.72) })
+    expect(pulse[150]).toBeCloseTo(1.75)
+    expect(pulse[190]).toBeCloseTo(0.5)
+    const triangle = renderOscillator('triangle', { triangleRise: values(0.04, 0.95) })
+    expect(triangle[150]).toBeCloseTo(1)
+    expect(triangle[190]).toBeCloseTo(-1)
+  })
+
+  it('changes phase depth in the middle of a cycle while retaining the same phase', () => {
+    const frequency = 119.5
+    const dry = renderOscillator('phase-modulation', {}, frequency)
+    const wet = renderOscillator(
+      'phase-modulation',
+      { modulationDepth: Float32Array.of(0.125) },
+      frequency,
+    )
+    const automated = renderOscillator(
+      'phase-modulation',
+      {
+        modulationDepth: Float32Array.from({ length: 400 }, (_, index) =>
+          index < 160 ? 0 : 0.125,
+        ),
+      },
+      frequency,
+    )
+    expect(automated.slice(0, 160)).toEqual(dry.slice(0, 160))
+    expect(automated.slice(180)).toEqual(wet.slice(180))
+    expect(automated.slice(180)).not.toEqual(dry.slice(180))
+  })
+})
+
 describe('chip pitch worklet', () => {
   it.each([44100, 48000])('preserves arbitrary detune and glides at %i Hz', (sampleRate) => {
     const pitch = createProcessor('pitch', { mode: 'exact' }, sampleRate)
@@ -81,8 +133,12 @@ describe('clocked chip envelope', () => {
       sampleRate,
     )
     const output = renderEnvelope(env, 6000)
+    const changedAt = output.reduce<number[]>((frames, value, frame) => {
+      if (frame > 0 && value !== output[frame - 1]) frames.push(frame)
+      return frames
+    }, [])
+    expect(changedAt.every((frame) => frame % (sampleRate / rate) === 0)).toBe(true)
     for (let frame = 1; frame < output.length; frame += 1) {
-      if (output[frame] !== output[frame - 1]) expect(frame % (sampleRate / rate)).toBe(0)
       expect((output[frame]! / 0.8) * 15).toBeCloseTo(Math.round((output[frame]! / 0.8) * 15), 5)
     }
     expect(output[0]).toBe(0)

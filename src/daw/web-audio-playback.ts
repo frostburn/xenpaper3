@@ -13,11 +13,11 @@ import DEFAULT_PATCH_SOURCE from '../patches/default.swpatch?raw'
 import UNISON_PATCH_SOURCE from '../patches/unison.swpatch?raw'
 import DRIVEN_NOISE_PATCH_SOURCE from '../patches/driven-noise.swpatch?raw'
 import CHIP_PATCH_SOURCE from '../patches/chip.swpatch?raw'
-import { DEFAULT_CHIP_SETTINGS } from '../patches/chip'
+import { chipPatchConfig, chipShapeParameter, DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 import DRUMKIT_PATCH_SOURCE from '../patches/drumkit.swpatch?raw'
 import PING_PONG_DELAY_PATCH_SOURCE from '../patches/ping-pong-delay.swpatch?raw'
 import type { PlaybackLane, PlaybackPlan } from './playback-plan'
-import { applySpreadAutomation } from './spread-automation'
+import { applyLaneSignalAutomation } from './spread-automation'
 import { applyPitchAutomation } from './web-audio-automation'
 
 const DEFAULT_OUTPUT_GAIN = 0.35
@@ -352,13 +352,28 @@ export class WebAudioPlaybackSession {
         continue
       }
       let spread: ConstantSourceNode | undefined
+      let chipShape: ConstantSourceNode | undefined
       if (lane.instrument.patchPreset === 'unison') {
         spread = this.context.createConstantSource()
         this.effectSignals.push(spread)
         const start = contextStart
         const automation = lane.spread ?? { initialValue: 20, curves: [], changes: [] }
-        applySpreadAutomation(spread.offset, automation, start, this.plan.startTime)
+        applyLaneSignalAutomation(spread.offset, automation, start, this.plan.startTime)
         spread.start(start)
+      }
+      if (lane.instrument.patchPreset === 'chip') {
+        const parameter = chipShapeParameter(lane.instrument.oscillatorType)
+        if (parameter) {
+          chipShape = this.context.createConstantSource()
+          this.effectSignals.push(chipShape)
+          const automation = lane.chipShape ?? {
+            initialValue: lane.instrument.chip?.[parameter] ?? DEFAULT_CHIP_SETTINGS[parameter],
+            changes: [],
+            curves: [],
+          }
+          applyLaneSignalAutomation(chipShape.offset, automation, contextStart, this.plan.startTime)
+          chipShape.start(contextStart)
+        }
       }
       const patch = this.patchFactory(
         this.resolvePatchSource(lane.instrument.patchPreset),
@@ -378,8 +393,7 @@ export class WebAudioPlaybackSession {
                   }
                 : lane.instrument.patchPreset === 'chip'
                   ? {
-                      ...DEFAULT_CHIP_SETTINGS,
-                      ...lane.instrument.chip,
+                      ...chipPatchConfig({ ...DEFAULT_CHIP_SETTINGS, ...lane.instrument.chip }),
                       oscillatorType: lane.instrument.oscillatorType,
                     }
                   : {
@@ -412,6 +426,7 @@ export class WebAudioPlaybackSession {
                 decay,
                 sustain,
                 release,
+                ...(chipShape ? [chipShape] : []),
               )
             } catch (error) {
               pitch.stop(time)

@@ -3,8 +3,10 @@ import { AperiodicOscillator, UnisonOscillator } from 'aperiodic-oscillator'
 import { createAperiodicTimbres, createPeriodicTimbres } from './timbre.js'
 import {
   CHIP_OSCILLATOR_TYPES,
-  CHIP_PULSE_DUTIES,
+  CHIP_PHASE_RATIOS,
+  DEFAULT_CHIP_PHASE_RATIO,
   getChipPeriodicWave,
+  isChipNoiseType,
   type ChipOscillatorType,
 } from './chip.js'
 import { MULTI_MATH_FUNCTIONS, UNARY_MATH_FUNCTIONS, WORKLET_SOURCE } from './worklets/source.js'
@@ -739,9 +741,17 @@ export class PatchRuntime {
     return result
   }
 
-  private createUtilitySource(name: string, args: unknown[] = []): AudioWorkletNode {
+  private createUtilitySource(
+    name: string,
+    args: unknown[] = [],
+    processorOptions?: Record<string, unknown>,
+  ): AudioWorkletNode {
     const options = (args[0] ?? {}) as Record<string, unknown>
     const nodeOptions: AudioWorkletNodeOptions = { numberOfInputs: 0 }
+    if (processorOptions) {
+      nodeOptions.outputChannelCount = [1]
+      nodeOptions.processorOptions = processorOptions
+    }
     if (name === 'sw-patch-driven-noise') {
       nodeOptions.processorOptions = {
         color: options.color ?? 'white',
@@ -779,13 +789,21 @@ export class PatchRuntime {
       nodeOptions.processorOptions = values
     }
     const node = new AudioWorkletNode(this.context, name, nodeOptions)
-    const frequency = node.parameters?.get('frequency')
-    const detune = node.parameters?.get('detune')
-    const bite = node.parameters?.get('bite')
-    const gate = node.parameters?.get('gate')
-    if (frequency && options.frequency !== undefined) frequency.value = Number(options.frequency)
-    if (detune && options.detune !== undefined) detune.value = Number(options.detune)
-    if (bite && options.bite !== undefined) bite.value = Number(options.bite)
+    const descriptors: PropertyDescriptorMap = {}
+    for (const key of [
+      'frequency',
+      'detune',
+      'bite',
+      'gate',
+      'duty',
+      'triangleRise',
+      'modulationDepth',
+    ]) {
+      const parameter = node.parameters.get(key)
+      if (!parameter) continue
+      if (key !== 'gate' && options[key] !== undefined) parameter.value = Number(options[key])
+      descriptors[key] = { value: parameter }
+    }
     // The audio clock must own these transitions. Offline rendering can finish before
     // an AudioWorklet's MessagePort delivers even its first start or stop command.
     const startTime = node.parameters.get('startTime')!
@@ -805,10 +823,7 @@ export class PatchRuntime {
     Object.defineProperties(node, {
       start: { value: start },
       stop: { value: stop },
-      ...(frequency ? { frequency: { value: frequency } } : {}),
-      ...(detune ? { detune: { value: detune } } : {}),
-      ...(bite ? { bite: { value: bite } } : {}),
-      ...(gate ? { gate: { value: gate } } : {}),
+      ...descriptors,
     })
     let cleanup = () => {}
     node.port.onmessage = ({ data }) => {
@@ -823,30 +838,34 @@ export class PatchRuntime {
     return node
   }
 
-  private createChipOscillator(options: Record<string, unknown> = {}): OscillatorNode {
-    const type = options.type ?? 'pulse'
-    const duty = Number(options.duty ?? 0.25)
-    const triangleRise = Number(options.triangleRise ?? 0.5)
-    if (typeof type !== 'string' || !CHIP_OSCILLATOR_TYPES.includes(type as ChipOscillatorType)) {
+  private createChipOscillator(
+    options: Record<string, unknown> = {},
+  ): OscillatorNode | AudioWorkletNode {
+    const type = (options.type ?? 'pulse') as ChipOscillatorType
+    if (!CHIP_OSCILLATOR_TYPES.includes(type))
       throw new RangeError(`Unknown chip oscillator type: ${String(type)}`)
-    }
-    if (!(CHIP_PULSE_DUTIES as readonly number[]).includes(duty)) {
-      throw new RangeError('ChipOscillatorNode duty must be 0.125, 0.25, 0.5 or 0.75')
-    }
-    if (!(triangleRise >= 0 && triangleRise <= 1)) {
-      throw new RangeError('ChipOscillatorNode triangleRise must be between 0 and 1')
+    if (!isChipNoiseType(type)) {
+      for (const key of ['duty', 'triangleRise', 'modulationDepth']) {
+        if (options[key] === undefined) continue
+        const value = Number(options[key])
+        if (!(value >= 0 && value <= 1))
+          throw new RangeError(`ChipOscillatorNode ${key} must be between 0 and 1`)
+      }
+      const ratio = String(options.modulationRatio ?? DEFAULT_CHIP_PHASE_RATIO)
+      if (type === 'phase-modulation' && !CHIP_PHASE_RATIOS.includes(ratio)) {
+        throw new RangeError(`Unknown Chip phase modulation ratio: ${ratio}`)
+      }
+      const [carrier, modulator] = ratio.split(':').map(Number)
+      return this.createUtilitySource('sw-patch-chip-oscillator', [options], {
+        type,
+        carrier,
+        modulator,
+      })
     }
     const seed = options.seed == null ? undefined : Number(options.seed)
     const oscillator = this.makeNode('Oscillator', [
       {
-        periodicWave: getChipPeriodicWave(this.context, type as ChipOscillatorType, duty, {
-          triangleRise,
-          seed,
-          modulationRatio:
-            options.modulationRatio == null ? undefined : String(options.modulationRatio),
-          modulationDepth:
-            options.modulationDepth == null ? undefined : Number(options.modulationDepth),
-        }),
+        periodicWave: getChipPeriodicWave(this.context, type, undefined, { seed }),
         frequency: options.frequency ?? 440,
         detune: options.detune ?? 0,
       },

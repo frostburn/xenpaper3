@@ -39,7 +39,7 @@ export function quantizeChipTriangleRise(rise: number): number {
 export const CHIP_TIMER_CLOCK = 1789773 / 16
 export const CHIP_TIMER_MAX_PERIOD = 65536
 
-const chipSine = Float64Array.from(
+export const CHIP_SINE = Float64Array.from(
   { length: 1024 },
   (_, address) => Math.round(2047 * Math.sin((2 * Math.PI * address) / 1024)) / 2047,
 )
@@ -114,14 +114,14 @@ export function chipWaveform(
         throw new RangeError('Chip modulationDepth must be between 0 and 1 carrier cycle')
       }
       const [carrier, modulator] = modulationRatio.split(':').map(Number)
-      const phaseMask = chipSine.length - 1
+      const phaseMask = CHIP_SINE.length - 1
       // Two sine operators address a fixed-point lookup table, with phase modulation
       // added to the carrier's address. The table covers one period of the shared clock.
       return Float64Array.from({ length: 256 }, (_, index) => {
-        const phase = index * (chipSine.length / 256)
-        const modulation = chipSine[(phase * modulator!) & phaseMask]!
-        const phaseOffset = Math.round(modulation * modulationDepth * chipSine.length)
-        return chipSine[(phase * carrier! + phaseOffset) & phaseMask]!
+        const phase = index * (CHIP_SINE.length / 256)
+        const modulation = CHIP_SINE[(phase * modulator!) & phaseMask]!
+        const phaseOffset = Math.round(modulation * modulationDepth * CHIP_SINE.length)
+        return CHIP_SINE[(phase * carrier! + phaseOffset) & phaseMask]!
       })
     }
     case 'noise-93':

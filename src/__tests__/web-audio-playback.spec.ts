@@ -5,7 +5,7 @@ import { DawAudioEngine } from '../daw/audio-engine'
 import type { PlaybackPlan } from '../daw/playback-plan'
 import { TempoMap } from '../daw/timeline'
 import { WebAudioPlaybackSession } from '../daw/web-audio-playback'
-import { DEFAULT_CHIP_SETTINGS } from '../patches/chip'
+import { chipPatchConfig, DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 
 class MockAudioParam {
   value = 0
@@ -448,7 +448,7 @@ describe('Web Audio playback session', () => {
     })
   })
 
-  it('resolves the Chip preset and forwards every saved synthesis setting', () => {
+  it('resolves the Chip preset and passes the lane shape as a separate audio signal', () => {
     const context = new MockAudioContext()
     const plan = createPlan()
     const lane = plan.lanes[0]!
@@ -467,7 +467,8 @@ describe('Web Audio playback session', () => {
       lanes: [
         {
           ...lane,
-          instrument: { type: 'patch', patchPreset: 'chip', oscillatorType: 'noise-127', chip },
+          instrument: { type: 'patch', patchPreset: 'chip', oscillatorType: 'pulse', chip },
+          chipShape: { initialValue: 0.125, changes: [{ when: 0.5, value: 0.75 }], curves: [] },
         },
       ],
     }
@@ -484,9 +485,16 @@ describe('Web Audio playback session', () => {
     expect(patchFactory).toHaveBeenCalledWith(
       expect.stringContaining('ChipOscillatorNode('),
       context,
-      { config: { ...chip, oscillatorType: 'noise-127' } },
+      { config: { ...chipPatchConfig(chip), oscillatorType: 'pulse' } },
     )
     expect(on).toHaveBeenCalledOnce()
+    expect(on.mock.calls[0]?.[8]).toBe(context.sources[0])
+    expect(context.sources[0]?.offset.values).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ value: 0.125 }),
+        expect.objectContaining({ value: 0.75 }),
+      ]),
+    )
     session.dispose()
   })
 

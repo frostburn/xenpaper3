@@ -17,6 +17,7 @@ import { Fraction, type FractionValue } from 'xen-dev-utils/fraction'
 import { drumNames } from '../../sw-patch'
 import { parseStrudelSampleMap, strudelSampleNames, type StrudelSampleMap } from '../../sw-seq'
 import DRUMKIT_PATCH_SOURCE from '../patches/drumkit.swpatch?raw'
+import { CHIP_SHAPE_PARAMETERS } from '../patches/chip'
 import {
   beat,
   type Beat,
@@ -264,7 +265,32 @@ const spreadExtension: DirectiveExtension = {
     return { state: Object.freeze({ value }) }
   },
 }
-export const ENVELOPE_EXTENSIONS = [envelopeExtension, adsrExtension, spreadExtension]
+const chipShapeExtensions: DirectiveExtension[] = CHIP_SHAPE_PARAMETERS.map((name) => ({
+  name,
+  stateKey: name,
+  apply(directive, context) {
+    if (directive.arguments.length !== 1 || directive.arguments[0]?.type === 'NamedArgument') {
+      throw new Error(`@${name} requires exactly one level.`)
+    }
+    const result = evaluateExpression(directive.arguments[0] as Expression, context)
+    if (
+      !('value' in result) ||
+      result.value.kind !== 'scalar' ||
+      !result.value.value.dimensions.isDimensionless
+    ) {
+      throw new Error(`@${name} requires a dimensionless level.`)
+    }
+    const value = Number(result.value.value)
+    if (!(value >= 0 && value <= 1)) throw new Error(`@${name} must be between 0% and 100%.`)
+    return { state: Object.freeze({ value }), diagnostics: result.diagnostics }
+  },
+}))
+export const ENVELOPE_EXTENSIONS = [
+  envelopeExtension,
+  adsrExtension,
+  spreadExtension,
+  ...chipShapeExtensions,
+]
 
 const effectExtension = (
   name: 'delay' | 'feedback' | 'wet' | 'separation',

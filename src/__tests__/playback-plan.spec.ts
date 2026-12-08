@@ -18,6 +18,26 @@ import {
 } from '../daw/web-audio-automation'
 
 describe('DAW playback planning', () => {
+  it.each([
+    ['pulse', 'duty'],
+    ['triangle', 'triangleRise'],
+    ['phase-modulation', 'modulationDepth'],
+  ] as const)(
+    'compiles a lane @%s shape ramp and resumes at its prevailing value',
+    (oscillatorType, parameter) => {
+      const project = createDefaultProject()
+      const lane = project.instrumentLanes[0]!
+      if (lane.kind !== 'instrument') throw new Error('Expected pitched lane')
+      lane.instrument = { type: 'patch', patchPreset: 'chip', oscillatorType }
+      lane.source = `@ramp @${parameter}(25%) ; @${parameter}(75%) ;`
+      lane.clips = [{ id: 'notes', start: beat(0), length: beat(8), source: 'C C C C C C C C' }]
+
+      const planned = createPlaybackPlan(project, 2).lanes[0]!
+      if (planned.kind !== 'instrument') throw new Error('Expected pitched lane')
+      expect(planned.chipShape?.initialValue).toBeCloseTo(0.5)
+      expect(planned.chipShape?.curves[0]?.values.slice(-1)[0]).toBeCloseTo(0.75)
+    },
+  )
   it('clips adjacent signal ramps independently across tempo changes', () => {
     const curves = compileSignalCurves(
       [

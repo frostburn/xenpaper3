@@ -1,8 +1,5 @@
 config oscillatorType: string = 'pulse'
-config duty: number = 0.25
-config triangleRise: Level = 50%
 config modulationRatio: string = '1:2'
-config modulationDepth: Level = 12.5%
 config noise93Seed: number = 1
 config noise127Seed: number = 127
 config cyclingNoiseSeed: number = 1
@@ -21,6 +18,7 @@ fn on(
     decay: Duration = 120ms,
     sustain: Level = 50%,
     release: Duration = 40ms,
+    shape: AudioSignal<Level> = null,
 ):
     seed = null
     if oscillatorType == 'noise-93':
@@ -32,13 +30,20 @@ fn on(
 
     osc = ChipOscillatorNode(
         type = oscillatorType,
-        duty = duty,
-        triangleRise = triangleRise,
         seed = seed,
         modulationRatio = modulationRatio,
-        modulationDepth = modulationDepth,
     )
     until osc:ended:
+        if shape:
+            if oscillatorType == 'pulse':
+                osc.duty.value = 0
+                shape -> osc.duty
+            elif oscillatorType == 'triangle':
+                osc.triangleRise.value = 0
+                shape -> osc.triangleRise
+            elif oscillatorType == 'phase-modulation':
+                osc.modulationDepth.value = 0
+                shape -> osc.modulationDepth
         envelope = ChipEnvelopeNode(
             attack = attack,
             decay = decay,

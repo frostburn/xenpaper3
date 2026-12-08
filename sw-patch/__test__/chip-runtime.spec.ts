@@ -42,8 +42,15 @@ function audio() {
     }
   }
   class Worklet extends Node {
-    port = { onmessage: null, postMessage: vi.fn<(message: unknown) => void>() }
-    parameters = new Map(['startTime', 'stopped', 'gate'].map((name) => [name, new Parameter()]))
+    port = {
+      onmessage: null as ((event: { data: unknown }) => void) | null,
+      postMessage: vi.fn<(message: unknown) => void>(),
+    }
+    parameters = new Map(
+      ['startTime', 'stopped', 'gate', 'detune', 'duty', 'triangleRise', 'modulationDepth'].map(
+        (name) => [name, new Parameter()],
+      ),
+    )
     constructor(
       _context: unknown,
       readonly name: string,
@@ -68,14 +75,25 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('bundled Chip patch', () => {
   it('wires pitch, a clocked envelope and zero intrinsic gain, and schedules note-off on the audio clock', () => {
-    const { context, oscillators, worklets, gains } = audio()
+    const { context, worklets, gains } = audio()
     const patch = createPatch(CHIP_PATCH, context, {
       config: { outputFilter: false, tuning: 'timer', volumeCurve: 'db', envelopeRate: 64 },
     }) as PlayableSynthPatch
     const pitch = new Node()
     const destination = new Node()
-    const off = patch.on(destination as unknown as AudioNode, 1, pitch as unknown as AudioNode, 0.8)
-    const oscillator = oscillators[0]!
+    const shape = new Node()
+    const off = patch.on(
+      destination as unknown as AudioNode,
+      1,
+      pitch as unknown as AudioNode,
+      0.8,
+      0,
+      0.12,
+      0.5,
+      0.04,
+      shape,
+    )
+    const oscillator = worklets.find((node) => node.name === 'sw-patch-chip-oscillator')!
     const tuning = worklets.find((node) => node.name === 'sw-patch-chip-pitch')!
     const envelope = worklets.find((node) => node.name === 'sw-patch-chip-envelope')!
     expect(tuning.options.processorOptions).toEqual({ mode: 'timer', clockRate: 111860.8125 })
@@ -90,32 +108,38 @@ describe('bundled Chip patch', () => {
     })
     expect(envelope.options.outputChannelCount).toEqual([1])
     expect(pitch.connect).toHaveBeenCalledWith(tuning)
-    expect(tuning.connect).toHaveBeenCalledWith(oscillator.detune)
+    expect(tuning.connect).toHaveBeenCalledWith(oscillator.parameters.get('detune'))
+    expect(shape.connect).toHaveBeenCalledWith(oscillator.parameters.get('duty'))
+    expect(Number(oscillator.parameters.get('duty')?.value)).toBe(0)
     expect(gains[0]!.gain.value).toBe(0)
     expect(envelope.connect).toHaveBeenCalledWith(gains[0]!.gain)
-    expect(oscillator.start).toHaveBeenCalledWith(1)
+    expect(oscillator.parameters.get('startTime')!.setValueAtTime).toHaveBeenCalledWith(1, 1)
     expect(envelope.parameters.get('startTime')!.setValueAtTime).toHaveBeenCalledWith(1, 1)
 
     const cutoff = off(2)
     expect(cutoff).toBeCloseTo(2 + 0.04 + 1 / 64 + 0.05)
     expect(envelope.parameters.get('gate')!.setValueAtTime).toHaveBeenCalledWith(0, 2)
-    expect(oscillator.stop).toHaveBeenCalledWith(cutoff)
+    expect(oscillator.parameters.get('stopped')!.setValueAtTime).toHaveBeenCalledWith(
+      1,
+      Number(cutoff),
+    )
     expect(envelope.parameters.get('stopped')!.setValueAtTime).toHaveBeenCalledWith(
       1,
       Number(cutoff),
     )
 
-    oscillator.dispatchEvent(new Event('ended'))
+    oscillator.port.onmessage?.({ data: 'ended' })
     expect(tuning.port.postMessage).toHaveBeenCalledWith('stop')
     expect(pitch.disconnect).toHaveBeenCalled()
     expect(oscillator.disconnect).toHaveBeenCalled()
+    expect(shape.disconnect).toHaveBeenCalled()
     patch.dispose()
   })
 
   it('reuses the native chip waveform across voices and stops active native sources on disposal', () => {
     const { context, oscillators } = audio()
     const patch = createPatch(CHIP_PATCH, context, {
-      config: { outputFilter: false },
+      config: { outputFilter: false, oscillatorType: 'cycling-noise' },
     }) as PlayableSynthPatch
     const destination = new Node() as unknown as AudioNode
     const pitch = new Node() as unknown as AudioNode
@@ -151,7 +175,7 @@ describe('bundled Chip patch', () => {
   it.each([
     ["ChipOscillatorNode(type = 'missing')", 'type'],
     ["ChipOscillatorNode(type = 'sawtooth')", 'type'],
-    ['ChipOscillatorNode(duty = 0.3)', 'duty'],
+    ['ChipOscillatorNode(duty = 1.3)', 'duty'],
     ["ChipOscillatorNode(type = 'triangle', triangleRise = -1)", 'triangleRise'],
     ["ChipOscillatorNode(type = 'phase-modulation', modulationRatio = '2:4')", 'ratio'],
     ["ChipOscillatorNode(type = 'phase-modulation', modulationDepth = 1.5)", 'modulationDepth'],

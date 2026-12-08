@@ -42,9 +42,9 @@ Existing score envelopes remain in effect. For a punchier comparison, try:
 
 | Property | Cycle-aligned Retro (#376) | Chip |
 | --- | --- | --- |
-| Pitch | Period rounded/dithered to an internal sample grid | Native fractional-frequency oscillator; exact by default |
+| Pitch | Period rounded/dithered to an internal sample grid | Fractional-frequency oscillator; exact by default |
 | Waveform resolution | Number of internal samples per period changes with pitch | Fixed phase sequence played faster or slower |
-| Playback reconstruction | Linear interpolation after optional undersampling | Fourier series of held phase steps, native band-limited playback |
+| Playback reconstruction | Linear interpolation after optional undersampling | Native band-limited noise tables, filtered oversampling for live wave shapes |
 | Noise | Multilevel random values or seeded 32-bin table | Configurable LFSR sequences or a seeded 32-bin table |
 | Envelope | Continuous ADSR followed by amplitude quantization | Independent ticked ADSR and 16-level output |
 | Pitch error experiment | Changes with output sample rate and undersampling | Optional virtual timer grid independent of output sample rate |
@@ -56,7 +56,8 @@ cannot retain arbitrarily fast steps above Nyquist.
 ## Waveforms and reconstruction
 
 - **Pulse:** 12.5%, 25%, 50%, or 75% duty. The phase origin is simplified and
-  does not reproduce chip register retrigger behavior.
+  does not reproduce chip register retrigger behavior. Live duty values round
+  to the nearest supported fraction.
 - **Triangle:** the NES 32-position, 16-level sequence `15…0, 0…15`, with
   duplicated extrema at the default 50% rise. **Triangle rise** changes the
   fraction of the period spent ascending in 25% increments. The 0% and 100%
@@ -64,8 +65,8 @@ cannot retain arbitrarily fast steps above Nyquist.
   load as triangles with 100% rise.
 - **Phase modulation:** two sine operators use a 10-bit phase address and a
   signed 12-bit amplitude lookup. The modulator shifts the carrier's lookup
-  phase by up to one cycle in either direction. A single held table covers
-  one period of the shared note clock. The ordered carrier and modulator
+  phase by up to one cycle in either direction. Both operators share a
+  256-position phase grid. The ordered carrier and modulator
   indices run from 1 to 7, with common factors removed.
 - **Short noise (93/31):** a 15-bit XOR LFSR with taps 0 and 6. The default
   seed of 1 gives 93 states. Seeds from 1 to 32767 are accepted, and some give
@@ -82,7 +83,7 @@ There is no claim that a real chip offers these arbitrary pitches, or that its
 noise shift-clock rate is the note's fundamental. These are pitched short
 sequences; a long unpitched noise channel is outside this proposal.
 
-The Fourier coefficient for each harmonic is the analytic integral of all held
+For noise playback, the Fourier coefficient for each harmonic is the analytic integral of all held
 phase intervals, including their sinc response and half-bin phase offset.
 Taking a DFT of the point values alone would describe a different waveform.
 `PeriodicWave` uses these coefficients and `OscillatorNode` performs native
@@ -100,14 +101,35 @@ polyphonic mixes and lane gains can still require ordinary mixing adjustments.
 
 ## SW Patch nodes
 
-`ChipOscillatorNode(type = 'pulse', duty = 0.25, triangleRise = 50%, frequency = 440Hz, detune = 0c)`
-returns a native oscillator with `frequency`, `detune`, `start()` and `stop()`.
+`ChipOscillatorNode(type = 'pulse', frequency = 440Hz, detune = 0c)` exposes
+`frequency`, `detune`, `start()` and `stop()`.
 Types are `pulse`, `triangle`, `phase-modulation`, `noise-93`, `noise-127`, and
-`cycling-noise`. Phase modulation takes `modulationRatio = '1:2'` and
-`modulationDepth = 12.5%`, with depth expressed as a fraction of a carrier cycle.
+`cycling-noise`. `modulationRatio = '1:2'` selects a phase modulation timbre.
+Pulse, triangle, and phase modulation share a free-running oscillator worklet.
+It oversamples fourfold and filters before decimating. `duty`, `triangleRise`, and
+`modulationDepth` are audio-rate parameters with defaults 25%, 50%, and 12.5%.
+Duty and rise use the nearest available step. Depth is a fraction of a carrier
+cycle. These controls can change while a note is sounding.
 `seed` is a construction option for the three noise modes. The bundled patch
 exposes `noise93Seed`, `noise127Seed`, and `cyclingNoiseSeed` separately. Native
 waveforms are cached per audio context by the settings that affect the shape.
+
+```swpatch
+osc = ChipOscillatorNode(type = 'phase-modulation', modulationRatio = '2:3')
+@(start) osc.modulationDepth = 0%
+@(start + 250ms; linear) osc.modulationDepth = 50%
+osc.start(start)
+```
+
+The bundled patch's optional final `on()` argument is an audio signal that
+sets the selected waveform's shape parameter. In the DAW, the lane settings
+provide the starting value. Use `@duty`, `@triangleRise`, or `@modulationDepth`
+in the lane source to set a new value or ramp between values, for example:
+
+```xenpaper
+@ramp @modulationDepth(0%)
+; @modulationDepth(50%)
+```
 
 `ChipPitchNode(mode = 'exact', clockRate = 111860.8125)` accepts a pitch signal
 in cents relative to 440 Hz and outputs the same unit. Exact mode passes it

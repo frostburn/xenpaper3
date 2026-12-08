@@ -14,9 +14,12 @@ import {
   CHIP_OSCILLATOR_LABELS,
   CHIP_OSCILLATOR_TYPES,
   DEFAULT_CHIP_SETTINGS,
+  chipPatchConfig,
+  chipShapeParameter,
   isChipOscillatorType,
   type ChipOscillatorType,
   type ChipSettings,
+  type ChipShapeParameter,
 } from '../patches/chip'
 import CHIP_PATCH from '../patches/chip.swpatch?raw'
 import BASS_PATCH from '../patches/adr-bass.swpatch?raw'
@@ -51,6 +54,25 @@ let activeSynthPatch: SynthPatch
 const synthPatchModel = ref<SynthPatch>('bass')
 const oscillatorTypeModel = ref<OscillatorType>('sawtooth')
 const chipSettings = ref<ChipSettings>({ ...DEFAULT_CHIP_SETTINGS })
+const chipConfig = computed(() => chipPatchConfig(chipSettings.value))
+const chipShapeSignals = new Map<ChipShapeParameter, ConstantSourceNode>()
+function chipShapeSignal(type: OscillatorType) {
+  const parameter = chipShapeParameter(type)
+  if (!parameter) return undefined
+  const existing = chipShapeSignals.get(parameter)
+  if (existing) return existing
+  const source = new ConstantSourceNode(ctx, {
+    offset: chipSettings.value[parameter] ?? DEFAULT_CHIP_SETTINGS[parameter],
+  })
+  source.start()
+  chipShapeSignals.set(parameter, source)
+  return source
+}
+watch(chipSettings, (settings) => {
+  for (const [parameter, source] of chipShapeSignals) {
+    source.offset.value = settings[parameter] ?? DEFAULT_CHIP_SETTINGS[parameter]
+  }
+})
 const chipWaveform = ref<ChipOscillatorType>('pulse')
 const oscillatorTypeOptions = computed<readonly OscillatorType[]>(() =>
   synthPatchModel.value === 'chip'
@@ -86,7 +108,7 @@ type SynthPatch = keyof typeof synthPatches
 
 const createSynth = (patch: SynthPatch, oscillatorType: OscillatorType) =>
   createPatch(synthPatches[patch], ctx, {
-    config: { ...(patch === 'chip' ? chipSettings.value : {}), oscillatorType },
+    config: { ...(patch === 'chip' ? chipConfig.value : {}), oscillatorType },
   } as RuntimeOptions) as PlayableSynthPatch
 
 const retireSynth = (oldSynth: PlayableSynthPatch, after: number) => {
@@ -168,7 +190,7 @@ const releaseAllNotes = () => {
 }
 
 watch(
-  [synthPatchModel, oscillatorTypeModel, chipSettings],
+  [synthPatchModel, oscillatorTypeModel, () => JSON.stringify(chipConfig.value)],
   async ([patch, oscillatorType, settings]) => {
     const ready = await patchesReady
     if (
@@ -176,7 +198,7 @@ watch(
       !mounted ||
       patch !== synthPatchModel.value ||
       oscillatorType !== oscillatorTypeModel.value ||
-      settings !== chipSettings.value
+      settings !== JSON.stringify(chipConfig.value)
     )
       return
     selectSynth(patch, oscillatorType)
@@ -213,7 +235,7 @@ const handleKeyDown = (e: KeyboardEvent) => {
     // AudioNode from being interpreted as the default patch's release duration.
     const off =
       activeSynthPatch === 'chip'
-        ? synth!.on(...commonArgs, 0.6, 0.04)
+        ? synth!.on(...commonArgs, 0.6, 0.04, chipShapeSignal(oscillatorTypeModel.value))
         : activeSynthPatch !== 'bass'
           ? synth!.on(...commonArgs, 0.7, 0.1)
           : synth!.on(...commonArgs, 0.1, Q)
@@ -274,12 +296,13 @@ async function playComparison() {
       ? [1, 5 / 4, 3 / 2, 7 / 4].map(valueToCents)
       : [0, 5, 10, 13, 18, 23, 28, 31].map((step) => (step * 1200) / 31)
     let end = start
+    const shape = chipShapeSignal(oscillatorTypeModel.value)
     for (const [index, offset] of offsets.entries()) {
       const when = start + (chord ? 0 : index * 0.25)
       const pitch = new ConstantSourceNode(ctx, { offset: offset - 1200 })
       pitch.start(when)
       pitches.push(pitch)
-      const off = patch.on(comparisonOutput, when, pitch, 0.8, 0, 0.12, 0.65, 0.04)
+      const off = patch.on(comparisonOutput, when, pitch, 0.8, 0, 0.12, 0.65, 0.04, shape)
       const cutoff = off(when + (chord ? 2 : 0.2))
       pitch.stop(cutoff)
       end = Math.max(end, cutoff)
@@ -324,6 +347,7 @@ onUnmounted(() => {
     retiredSynth.dispose()
   }
   retiredSynths.clear()
+  for (const signal of chipShapeSignals.values()) signal.stop()
   void ctx.close()
 })
 </script>

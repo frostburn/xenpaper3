@@ -38,7 +38,7 @@ vi.mock('../../sw-patch', async (importOriginal) => ({
 }))
 
 import PatchTestingView from '../views/PatchTestingView.vue'
-import { DEFAULT_CHIP_SETTINGS } from '../patches/chip'
+import { chipPatchConfig, DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 
 const contexts: MockAudioContext[] = []
 const sources: MockConstantSourceNode[] = []
@@ -117,17 +117,21 @@ describe('PatchTestingView', () => {
     ).toEqual(['pulse', 'triangle', 'phase-modulation', 'noise-93', 'noise-127', 'cycling-noise'])
     expect(wrapper.get('#wet').element).toHaveProperty('value', '0')
     expect(createPatch.mock.lastCall?.[2]).toEqual({
-      config: { ...DEFAULT_CHIP_SETTINGS, oscillatorType: 'pulse' },
+      config: { ...chipPatchConfig(DEFAULT_CHIP_SETTINGS), oscillatorType: 'pulse' },
     })
 
     await wrapper.get('button').trigger('click')
     await flushPromises()
     expect(synthOn).toHaveBeenCalledTimes(8)
-    expect(sources.slice(4).map((source) => source.offset.value)).toEqual(
+    expect(sources.slice(-8).map((source) => source.offset.value)).toEqual(
       [0, 5, 10, 13, 18, 23, 28, 31].map((step) => (step * 1200) / 31 - 1200),
     )
-    expect(synthOn.mock.calls[0]?.slice(4)).toEqual([0, 0.12, 0.65, 0.04])
+    expect(synthOn.mock.calls[0]?.slice(4)).toEqual([0, 0.12, 0.65, 0.04, sources[4]])
     const playingPatch = synthDisposes[synthDisposes.length - 1]!
+    await wrapper.get('#chip-duty').setValue('0.5')
+    await flushPromises()
+    expect(sources[4]?.offset.value).toBe(0.5)
+    expect(playingPatch).not.toHaveBeenCalled()
     await wrapper.get('#chip-tuning').setValue('timer')
     await flushPromises()
     expect(playingPatch).toHaveBeenCalledOnce()
@@ -146,7 +150,7 @@ describe('PatchTestingView', () => {
     await flushPromises()
     expect(synthOn).toHaveBeenCalledTimes(4)
     expect(synthOn.mock.calls.map((call) => call[1])).toEqual([1.01, 1.01, 1.01, 1.01])
-    const pitches = sources.slice(4)
+    const pitches = sources.slice(-4)
     for (const [index, ratio] of [1, 5 / 4, 3 / 2, 7 / 4].entries()) {
       expect(2 ** ((pitches[index]!.offset.value + 1200) / 1200)).toBeCloseTo(ratio, 10)
     }

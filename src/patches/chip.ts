@@ -25,6 +25,25 @@ export const CHIP_NOISE_SEED_SETTINGS = {
   'cycling-noise': 'cyclingNoiseSeed',
 } as const
 
+export const CHIP_SHAPE_PARAMETERS = ['duty', 'triangleRise', 'modulationDepth'] as const
+export type ChipShapeParameter = (typeof CHIP_SHAPE_PARAMETERS)[number]
+
+export function chipShapeParameter(type: string): ChipShapeParameter | undefined {
+  switch (type) {
+    case 'pulse':
+      return 'duty'
+    case 'triangle':
+      return 'triangleRise'
+    case 'phase-modulation':
+      return 'modulationDepth'
+  }
+}
+
+export function chipPatchConfig(settings: ChipSettings) {
+  const { duty: _duty, triangleRise: _rise, modulationDepth: _depth, ...config } = settings
+  return config
+}
+
 export interface ChipSettings {
   duty: number
   triangleRise?: number
