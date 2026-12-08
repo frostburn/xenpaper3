@@ -1,5 +1,9 @@
 config oscillatorType: string = 'pulse'
 config duty: number = 0.25
+config triangleRise: Level = 50%
+config noise93Seed: number = 1
+config noise127Seed: number = 127
+config cyclingNoiseSeed: number = 1
 config tuning: string = 'exact'
 config clockRate: number = 111860.8125
 config envelopeRate: number = 240
@@ -16,7 +20,15 @@ fn on(
     sustain: Level = 50%,
     release: Duration = 40ms,
 ):
-    osc = ChipOscillatorNode(type = oscillatorType, duty = duty)
+    seed = null
+    if oscillatorType == 'noise-93':
+        seed = noise93Seed
+    elif oscillatorType == 'noise-127':
+        seed = noise127Seed
+    elif oscillatorType == 'cycling-noise':
+        seed = cyclingNoiseSeed
+
+    osc = ChipOscillatorNode(type = oscillatorType, duty = duty, triangleRise = triangleRise, seed = seed)
     until osc:ended:
         envelope = ChipEnvelopeNode(
             attack = attack,

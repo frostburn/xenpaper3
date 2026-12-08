@@ -20,7 +20,8 @@ Suggested comparisons:
 | --- | --- | --- | --- | --- |
 | Stable pulse lead | Pulse, 25% duty | Exact | 240 Hz | Linear |
 | Stepped bass | Stepped triangle | Exact | 64 Hz | Linear |
-| Metallic pitched noise | Short noise (93) or (127) | Exact | 60 Hz | 2 dB |
+| Metallic pitched noise | Short noise (93/31) or (127) | Exact | 60 Hz | 2 dB |
+| Random timbre | Cycling noise, try different seeds | Exact | 240 Hz | Linear |
 | Audible timer constraints | Same waveform as above | Timer grid | Same as above | Same as above |
 
 Keep the output filter and listening level the same when comparing tuning.
@@ -44,7 +45,7 @@ Existing score envelopes remain in effect. For a punchier comparison, try:
 | Pitch | Period rounded/dithered to an internal sample grid | Native fractional-frequency oscillator; exact by default |
 | Waveform resolution | Number of internal samples per period changes with pitch | Fixed phase sequence played faster or slower |
 | Playback reconstruction | Linear interpolation after optional undersampling | Fourier series of held phase steps, native band-limited playback |
-| Noise | Multilevel random values or seeded 32-bin table | Binary LFSR sequences with known periods |
+| Noise | Multilevel random values or seeded 32-bin table | Configurable LFSR sequences or a seeded 32-bin table |
 | Envelope | Continuous ADSR followed by amplitude quantization | Independent ticked ADSR and 16-level output |
 | Pitch error experiment | Changes with output sample rate and undersampling | Optional virtual timer grid independent of output sample rate |
 
@@ -57,15 +58,21 @@ cannot retain arbitrarily fast steps above Nyquist.
 - **Pulse:** 12.5%, 25%, 50%, or 75% duty. The phase origin is simplified and
   does not reproduce chip register retrigger behavior.
 - **Triangle:** the NES 32-position, 16-level sequence `15…0, 0…15`, with
-  duplicated extrema. It has a volume envelope here, unlike the NES triangle.
-- **Saw:** 32 held positions and 32 levels; an invented wavetable companion.
-- **Short noise (93):** a 15-bit XOR LFSR, taps 0 and 6, seed 1. This chooses
-  the NES short mode's 93-state cycle; other seeds can produce 31-state cycles.
+  duplicated extrema at the default 50% rise. **Triangle rise** changes the
+  fraction of the period spent ascending while keeping the 16 DAC levels per
+  slope. At 0% or 100% only one slope is heard. Older Chip sawtooth projects
+  load as triangles with 100% rise.
+- **Short noise (93/31):** a 15-bit XOR LFSR with taps 0 and 6. The default
+  seed of 1 gives 93 states. Seeds from 1 to 32767 are accepted, and some give
+  31 states.
 - **Short noise (127):** a 7-bit XOR LFSR, taps 0 and 1, all-ones seed and
   inverted low-bit output, equivalent to the complemented Game Boy convention.
+  Seeds from 1 to 127 choose where playback starts within that sequence.
+- **Cycling noise:** 32 held, multilevel values from a seed between 0 and
+  4294967295. Each seed selects a repeatable timbre. The default seed is 1.
 
-For both noise modes, the **entire sequence** repeats at the requested note
-frequency. This intentionally retunes the characteristic binary waveform.
+For all noise modes, the **entire sequence** repeats at the requested note
+frequency. This gives each seeded waveform a pitch.
 There is no claim that a real chip offers these arbitrary pitches, or that its
 noise shift-clock rate is the note's fundamental. These are pitched short
 sequences; a long unpitched noise channel is outside this proposal.
@@ -88,10 +95,12 @@ polyphonic mixes and lane gains can still require ordinary mixing adjustments.
 
 ## SW Patch nodes
 
-`ChipOscillatorNode(type = 'pulse', duty = 0.25, frequency = 440Hz, detune = 0c)`
+`ChipOscillatorNode(type = 'pulse', duty = 0.25, triangleRise = 50%, frequency = 440Hz, detune = 0c)`
 returns a native oscillator with `frequency`, `detune`, `start()` and `stop()`.
-Types are `pulse`, `triangle`, `sawtooth`, `noise-93`, and `noise-127`. Its native
-waveform is cached per audio context. Type and duty are construction options.
+Types are `pulse`, `triangle`, `noise-93`, `noise-127`, and `cycling-noise`.
+`seed` is a construction option for the three noise modes. The bundled patch
+exposes `noise93Seed`, `noise127Seed`, and `cyclingNoiseSeed` separately. Native
+waveforms are cached per audio context by the settings that affect the shape.
 
 `ChipPitchNode(mode = 'exact', clockRate = 111860.8125)` accepts a pitch signal
 in cents relative to 440 Hz and outputs the same unit. Exact mode passes it

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createPatch, type PlayableSynthPatch } from '../runtime'
 import CHIP_PATCH from '../../src/patches/chip.swpatch?raw'
+import { chipFourierCoefficients, chipWaveform } from '../chip'
 
 class Parameter {
   value = 0
@@ -41,7 +42,7 @@ function audio() {
     }
   }
   class Worklet extends Node {
-    port = { onmessage: null, postMessage: vi.fn() }
+    port = { onmessage: null, postMessage: vi.fn<(message: unknown) => void>() }
     parameters = new Map(['startTime', 'stopped', 'gate'].map((name) => [name, new Parameter()]))
     constructor(
       _context: unknown,
@@ -58,7 +59,7 @@ function audio() {
   const context = {
     currentTime: 0,
     sampleRate: 48000,
-    createPeriodicWave: vi.fn(() => ({}) as PeriodicWave),
+    createPeriodicWave: vi.fn<BaseAudioContext['createPeriodicWave']>(() => ({}) as PeriodicWave),
   } as unknown as BaseAudioContext
   return { context, oscillators, worklets, gains }
 }
@@ -131,8 +132,27 @@ describe('bundled Chip patch', () => {
   })
 
   it.each([
+    ['noise-93', 'noise93Seed', 2],
+    ['noise-127', 'noise127Seed', 7],
+    ['cycling-noise', 'cyclingNoiseSeed', 0],
+  ] as const)('uses the bundled patch seed for %s', (oscillatorType, key, seed) => {
+    const { context } = audio()
+    const patch = createPatch(CHIP_PATCH, context, {
+      config: { oscillatorType, [key]: seed, outputFilter: false },
+    }) as PlayableSynthPatch
+    patch.on(new Node() as unknown as AudioNode, 1, new Node() as unknown as AudioNode, 0.8)
+    const { real, imag } = chipFourierCoefficients(chipWaveform(oscillatorType, undefined, seed))
+    expect(context.createPeriodicWave).toHaveBeenCalledWith(real, imag, {
+      disableNormalization: true,
+    })
+    patch.dispose()
+  })
+
+  it.each([
     ["ChipOscillatorNode(type = 'missing')", 'type'],
+    ["ChipOscillatorNode(type = 'sawtooth')", 'type'],
     ['ChipOscillatorNode(duty = 0.3)', 'duty'],
+    ["ChipOscillatorNode(type = 'triangle', triangleRise = -1)", 'triangleRise'],
     ["ChipPitchNode(mode = 'missing')", 'mode'],
     ['ChipPitchNode(clockRate = 0)', 'clockRate'],
     ['ChipEnvelopeNode(rate = 0)', 'rate'],

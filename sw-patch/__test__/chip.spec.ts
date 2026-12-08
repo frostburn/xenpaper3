@@ -40,14 +40,17 @@ describe('chip phase waveforms', () => {
     expect(() => chipLfsrSequence(15, 6, 0)).toThrow('nonzero')
   })
 
-  it('makes a 32-position staircase sawtooth', () => {
-    const saw = chipWaveform('sawtooth')
-    expect(saw).toHaveLength(32)
-    expect(saw[0]).toBe(-1)
-    expect(saw[31]).toBe(1)
-    for (let index = 1; index < saw.length; index += 1) {
-      expect(saw[index]! - saw[index - 1]!).toBeCloseTo(2 / 31, 12)
-    }
+  it('uses the selected binary register seeds and repeats a multilevel cycle for the same seed', () => {
+    expect(chipWaveform('noise-93', undefined, 2)).toEqual(chipLfsrSequence(15, 6, 2))
+    expect(chipWaveform('noise-93', undefined, 1847)).toHaveLength(31)
+    expect(chipWaveform('noise-127', undefined, 7)).toEqual(chipLfsrSequence(7, 1, 7))
+    expect(chipWaveform('noise-127', undefined, 7)).not.toEqual(chipWaveform('noise-127'))
+    const cycle = chipWaveform('cycling-noise', undefined, 0)
+    expect(cycle).toHaveLength(32)
+    expect(new Set(cycle).size).toBe(32)
+    expect(chipWaveform('cycling-noise', undefined, 0)).toEqual(cycle)
+    expect(chipWaveform('cycling-noise', undefined, 42)).not.toEqual(cycle)
+    expect(() => chipWaveform('cycling-noise', undefined, 2 ** 32)).toThrow('seed')
   })
 })
 
@@ -81,6 +84,28 @@ describe('chip held-table Fourier reconstruction', () => {
     }
   })
 
+  it.each([0, 0.25, 0.75, 1])('integrates the triangle slopes with rise fraction %s', (rise) => {
+    const table = chipWaveform('triangle')
+    const fall = 1 - rise
+    const { real, imag } = chipFourierCoefficients(table, 33, fall)
+    for (const harmonic of [1, 2, 5, 32, 33]) {
+      const angular = 2 * Math.PI * harmonic
+      let expectedReal = 0
+      let expectedImag = 0
+      for (let index = 0; index < table.length; index += 1) {
+        const from = index < 16 ? (index * fall) / 16 : fall + ((index - 16) * rise) / 16
+        const width = (index < 16 ? fall : rise) / 16
+        const to = from + width
+        expectedReal +=
+          (2 * table[index]! * (Math.sin(angular * to) - Math.sin(angular * from))) / angular
+        expectedImag +=
+          (2 * table[index]! * (Math.cos(angular * from) - Math.cos(angular * to))) / angular
+      }
+      expect(real[harmonic]).toBeCloseTo(expectedReal, 6)
+      expect(imag[harmonic]).toBeCloseTo(expectedImag, 6)
+    }
+  })
+
   it.each(CHIP_OSCILLATOR_TYPES)('produces finite, DC-free coefficients for %s', (type) => {
     const { real, imag } = chipFourierCoefficients(chipWaveform(type))
     expect(real).toHaveLength(2049)
@@ -91,7 +116,9 @@ describe('chip held-table Fourier reconstruction', () => {
   })
 
   it('caches native waves per context and preserves their relative levels', () => {
-    const createPeriodicWave = vi.fn<BaseAudioContext['createPeriodicWave']>(() => ({}) as PeriodicWave)
+    const createPeriodicWave = vi.fn<BaseAudioContext['createPeriodicWave']>(
+      () => ({}) as PeriodicWave,
+    )
     const context = { createPeriodicWave } as unknown as BaseAudioContext
     const pulse = getChipPeriodicWave(context, 'pulse', 0.25)
     expect(getChipPeriodicWave(context, 'pulse', 0.25)).toBe(pulse)
@@ -101,6 +128,22 @@ describe('chip held-table Fourier reconstruction', () => {
     const other = { createPeriodicWave } as unknown as BaseAudioContext
     expect(getChipPeriodicWave(other, 'pulse', 0.25)).not.toBe(pulse)
     expect(createPeriodicWave).toHaveBeenCalledTimes(3)
+  })
+
+  it('caches distinct rise and seed settings separately', () => {
+    const createPeriodicWave = vi.fn<BaseAudioContext['createPeriodicWave']>(
+      () => ({}) as PeriodicWave,
+    )
+    const context = { createPeriodicWave } as unknown as BaseAudioContext
+    const triangle = getChipPeriodicWave(context, 'triangle')
+    expect(getChipPeriodicWave(context, 'triangle', 0.25, { triangleRise: 0.25 })).not.toBe(
+      triangle,
+    )
+    expect(getChipPeriodicWave(context, 'triangle', 0.75, { triangleRise: 0.5 })).toBe(triangle)
+    const noise = getChipPeriodicWave(context, 'cycling-noise', 0.25, { seed: 0 })
+    expect(getChipPeriodicWave(context, 'cycling-noise', 0.25, { seed: 1 })).not.toBe(noise)
+    expect(getChipPeriodicWave(context, 'cycling-noise', 0.75, { seed: 0 })).toBe(noise)
+    expect(createPeriodicWave).toHaveBeenCalledTimes(4)
   })
 })
 

@@ -1833,17 +1833,29 @@ describe('DawView', () => {
     await wrapper.get('select[id$="-envelope-rate"]').setValue('64')
     await wrapper.get('select[id$="-volume-curve"]').setValue('db')
     await wrapper.get('input[id$="-output-filter"]').setValue(false)
-    await wrapper.get('[aria-label="Chip waveform"]').setValue('noise-93')
+    const waveform = wrapper.get('[aria-label="Chip waveform"]')
+    await waveform.setValue('triangle')
+    await wrapper.get('input[id$="-triangle-rise"]').setValue('0.2')
+    await waveform.setValue('noise-93')
+    await wrapper.get('input[id$="-noise-seed"]').setValue('609')
+    await waveform.setValue('noise-127')
+    await wrapper.get('input[id$="-noise-seed"]').setValue('7')
+    await waveform.setValue('cycling-noise')
+    await wrapper.get('input[id$="-noise-seed"]').setValue('0')
     await wrapper.get('input[type="radio"][value="patch"]').setValue()
     await wrapper.get('input[type="radio"][value="chip"]').setValue()
     const instrument = wrapper.getComponent(PitchedLane).props('lane').instrument
     expect(instrument).toEqual({
       type: 'patch',
       patchPreset: 'chip',
-      oscillatorType: 'noise-93',
+      oscillatorType: 'cycling-noise',
       chip: {
         ...DEFAULT_CHIP_SETTINGS,
         duty: 0.125,
+        triangleRise: 0.2,
+        noise93Seed: 609,
+        noise127Seed: 7,
+        cyclingNoiseSeed: 0,
         tuning: 'timer',
         clockRate: 125000,
         envelopeRate: 64,
@@ -1851,7 +1863,10 @@ describe('DawView', () => {
         outputFilter: false,
       },
     })
-    expect(wrapper.get('[aria-label="Chip waveform"]').element).toHaveProperty('value', 'noise-93')
+    expect(wrapper.get('[aria-label="Chip waveform"]').element).toHaveProperty(
+      'value',
+      'cycling-noise',
+    )
     const project = createDefaultProject()
     const lane = project.instrumentLanes[0]! as PitchedInstrumentLane
     lane.instrument = instrument

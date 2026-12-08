@@ -1,17 +1,32 @@
-import { CHIP_OSCILLATOR_TYPES, CHIP_PULSE_DUTIES, type ChipOscillatorType } from '../../sw-patch'
+import {
+  CHIP_NOISE_SEEDS,
+  CHIP_OSCILLATOR_TYPES,
+  CHIP_PULSE_DUTIES,
+  type ChipOscillatorType,
+} from '../../sw-patch'
 
 export { CHIP_OSCILLATOR_TYPES, CHIP_PULSE_DUTIES, type ChipOscillatorType }
 
 export const CHIP_OSCILLATOR_LABELS: Record<ChipOscillatorType, string> = {
   pulse: 'Pulse',
   triangle: 'Stepped triangle',
-  sawtooth: 'Stepped saw',
-  'noise-93': 'Short noise (93)',
+  'noise-93': 'Short noise (93/31)',
   'noise-127': 'Short noise (127)',
+  'cycling-noise': 'Cycling noise',
 }
+
+export const CHIP_NOISE_SEED_SETTINGS = {
+  'noise-93': 'noise93Seed',
+  'noise-127': 'noise127Seed',
+  'cycling-noise': 'cyclingNoiseSeed',
+} as const
 
 export interface ChipSettings {
   duty: number
+  triangleRise?: number
+  noise93Seed?: number
+  noise127Seed?: number
+  cyclingNoiseSeed?: number
   tuning: 'exact' | 'timer'
   clockRate: number
   envelopeRate: number
@@ -19,8 +34,12 @@ export interface ChipSettings {
   outputFilter: boolean
 }
 
-export const DEFAULT_CHIP_SETTINGS: Readonly<ChipSettings> = Object.freeze({
+export const DEFAULT_CHIP_SETTINGS: Readonly<Required<ChipSettings>> = Object.freeze({
   duty: 0.25,
+  triangleRise: 0.5,
+  noise93Seed: CHIP_NOISE_SEEDS['noise-93'].defaultSeed,
+  noise127Seed: CHIP_NOISE_SEEDS['noise-127'].defaultSeed,
+  cyclingNoiseSeed: CHIP_NOISE_SEEDS['cycling-noise'].defaultSeed,
   tuning: 'exact',
   clockRate: 111860.8125,
   envelopeRate: 240,
@@ -36,6 +55,20 @@ export const isChipSettings = (value: unknown): value is ChipSettings => {
   const settings = value as Record<string, unknown>
   return (
     CHIP_PULSE_DUTIES.includes(settings.duty as (typeof CHIP_PULSE_DUTIES)[number]) &&
+    (settings.triangleRise === undefined ||
+      (typeof settings.triangleRise === 'number' &&
+        settings.triangleRise >= 0 &&
+        settings.triangleRise <= 1)) &&
+    (Object.keys(CHIP_NOISE_SEED_SETTINGS) as (keyof typeof CHIP_NOISE_SEED_SETTINGS)[]).every(
+      (type) => {
+        const seed = settings[CHIP_NOISE_SEED_SETTINGS[type]]
+        const { min, max } = CHIP_NOISE_SEEDS[type]
+        return (
+          seed === undefined ||
+          (typeof seed === 'number' && Number.isInteger(seed) && seed >= min && seed <= max)
+        )
+      },
+    ) &&
     (settings.tuning === 'exact' || settings.tuning === 'timer') &&
     typeof settings.clockRate === 'number' &&
     Number.isFinite(settings.clockRate) &&

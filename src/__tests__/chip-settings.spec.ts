@@ -32,6 +32,10 @@ describe('saved Chip settings', () => {
 
   it.each([
     { duty: 0.3 },
+    { triangleRise: 1.01 },
+    { noise93Seed: 0 },
+    { noise127Seed: 128 },
+    { cyclingNoiseSeed: 0.5 },
     { tuning: 'round' },
     { clockRate: 999 },
     { clockRate: 2_000_001 },
@@ -52,5 +56,21 @@ describe('saved Chip settings', () => {
     const lane = project.instrumentLanes[0]! as PitchedInstrumentLane
     lane.instrument = { type: 'patch', patchPreset: 'default', oscillatorType: 'noise-127' }
     expect(() => parseDawProject(JSON.stringify(project))).toThrow('Invalid Xenpaper project file')
+  })
+
+  it('opens the former Chip saw as a rising triangle and accepts older settings', () => {
+    const { project, settings } = projectWithChip()
+    const lane = project.instrumentLanes[0]! as PitchedInstrumentLane
+    if (lane.instrument.type !== 'patch') throw new Error('Expected patch')
+    lane.instrument.oscillatorType = 'sawtooth'
+    delete settings.triangleRise
+    delete settings.noise93Seed
+    delete settings.noise127Seed
+    delete settings.cyclingNoiseSeed
+
+    const restored = parseDawProject(JSON.stringify(project)).instrumentLanes[0]
+    expect(restored).toMatchObject({
+      instrument: { oscillatorType: 'triangle', chip: { ...settings, triangleRise: 1 } },
+    })
   })
 })

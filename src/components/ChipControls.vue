@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
 import { valueToCents } from 'xen-dev-utils'
-import { chipTimerFrequency } from '../../sw-patch'
+import { CHIP_NOISE_SEEDS, chipTimerFrequency, isChipNoiseType } from '../../sw-patch'
 import {
+  CHIP_NOISE_SEED_SETTINGS,
   CHIP_PULSE_DUTIES,
+  DEFAULT_CHIP_SETTINGS,
   isChipSettings,
   type ChipOscillatorType,
   type ChipSettings,
@@ -24,6 +26,19 @@ const errorCents = computed(() =>
   validReference.value ? valueToCents(timerFrequency.value / referenceFrequency.value) : 0,
 )
 const envelopeRates = [60, 64, 240]
+const triangleRise = computed(
+  () => settings.value.triangleRise ?? DEFAULT_CHIP_SETTINGS.triangleRise,
+)
+const seedControl = computed(() => {
+  const type = props.oscillatorType
+  if (!isChipNoiseType(type)) return undefined
+  const key = CHIP_NOISE_SEED_SETTINGS[type]
+  return {
+    ...CHIP_NOISE_SEEDS[type],
+    key,
+    value: settings.value[key] ?? DEFAULT_CHIP_SETTINGS[key],
+  }
+})
 
 function update<K extends keyof ChipSettings>(key: K, value: ChipSettings[K]) {
   const next = { ...settings.value, [key]: value }
@@ -44,6 +59,31 @@ function update<K extends keyof ChipSettings>(key: K, value: ChipSettings[K]) {
           {{ duty * 100 }}%
         </option>
       </select>
+    </label>
+    <label v-else-if="oscillatorType === 'triangle'" :for="`${prefix}-triangle-rise`">
+      Triangle rise
+      <input
+        :id="`${prefix}-triangle-rise`"
+        type="range"
+        min="0"
+        max="1"
+        step="0.01"
+        :value="triangleRise"
+        @input="update('triangleRise', ($event.target as HTMLInputElement).valueAsNumber)"
+      />
+      <output :for="`${prefix}-triangle-rise`">{{ Math.round(triangleRise * 100) }}%</output>
+    </label>
+    <label v-else-if="seedControl" :for="`${prefix}-noise-seed`">
+      Noise seed
+      <input
+        :id="`${prefix}-noise-seed`"
+        type="number"
+        :min="seedControl.min"
+        :max="seedControl.max"
+        step="1"
+        :value="seedControl.value"
+        @change="update(seedControl.key, ($event.target as HTMLInputElement).valueAsNumber)"
+      />
     </label>
     <label :for="`${prefix}-tuning`"
       >Pitch

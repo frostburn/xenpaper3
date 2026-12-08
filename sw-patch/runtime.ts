@@ -826,15 +826,23 @@ export class PatchRuntime {
   private createChipOscillator(options: Record<string, unknown> = {}): OscillatorNode {
     const type = options.type ?? 'pulse'
     const duty = Number(options.duty ?? 0.25)
+    const triangleRise = Number(options.triangleRise ?? 0.5)
     if (typeof type !== 'string' || !CHIP_OSCILLATOR_TYPES.includes(type as ChipOscillatorType)) {
       throw new RangeError(`Unknown chip oscillator type: ${String(type)}`)
     }
     if (!(CHIP_PULSE_DUTIES as readonly number[]).includes(duty)) {
       throw new RangeError('ChipOscillatorNode duty must be 0.125, 0.25, 0.5 or 0.75')
     }
+    if (!(triangleRise >= 0 && triangleRise <= 1)) {
+      throw new RangeError('ChipOscillatorNode triangleRise must be between 0 and 1')
+    }
+    const seed = options.seed == null ? undefined : Number(options.seed)
     const oscillator = this.makeNode('Oscillator', [
       {
-        periodicWave: getChipPeriodicWave(this.context, type as ChipOscillatorType, duty),
+        periodicWave: getChipPeriodicWave(this.context, type as ChipOscillatorType, duty, {
+          triangleRise,
+          seed,
+        }),
         frequency: options.frequency ?? 440,
         detune: options.detune ?? 0,
       },

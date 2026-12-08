@@ -16,6 +16,7 @@ import {
   DEFAULT_CHIP_SETTINGS,
   isChipOscillatorType,
   type ChipOscillatorType,
+  type ChipSettings,
 } from '../patches/chip'
 import CHIP_PATCH from '../patches/chip.swpatch?raw'
 import BASS_PATCH from '../patches/adr-bass.swpatch?raw'
@@ -49,7 +50,7 @@ let synth: PlayableSynthPatch | undefined
 let activeSynthPatch: SynthPatch
 const synthPatchModel = ref<SynthPatch>('bass')
 const oscillatorTypeModel = ref<OscillatorType>('sawtooth')
-const chipSettings = ref({ ...DEFAULT_CHIP_SETTINGS })
+const chipSettings = ref<ChipSettings>({ ...DEFAULT_CHIP_SETTINGS })
 const chipWaveform = ref<ChipOscillatorType>('pulse')
 const oscillatorTypeOptions = computed<readonly OscillatorType[]>(() =>
   synthPatchModel.value === 'chip'

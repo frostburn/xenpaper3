@@ -8,7 +8,13 @@ export {
   PatchRuntime,
   registerMathWorklets,
 } from './runtime.js'
-export { CHIP_OSCILLATOR_TYPES, CHIP_PULSE_DUTIES, chipTimerFrequency } from './chip.js'
+export {
+  CHIP_NOISE_SEEDS,
+  CHIP_OSCILLATOR_TYPES,
+  CHIP_PULSE_DUTIES,
+  chipTimerFrequency,
+  isChipNoiseType,
+} from './chip.js'
 export type { ChipOscillatorType } from './chip.js'
 export {
   APERIODIC_TIMBRES,
