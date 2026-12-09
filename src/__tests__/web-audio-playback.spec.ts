@@ -448,7 +448,7 @@ describe('Web Audio playback session', () => {
     })
   })
 
-  it('resolves the Chip preset and passes the lane shape as a separate audio signal', () => {
+  it('passes the Chip baseline signal and the note parameter envelope separately', () => {
     const context = new MockAudioContext()
     const plan = createPlan()
     const lane = plan.lanes[0]!
@@ -462,6 +462,13 @@ describe('Web Audio playback session', () => {
       volumeCurve: 'db' as const,
       outputFilter: false,
     }
+    const parameterEnvelope = {
+      attack: 0.01,
+      decay: 0.08,
+      sustain: 0.2,
+      release: 0.12,
+      amount: -0.25,
+    }
     const chipPlan: PlaybackPlan = {
       ...plan,
       lanes: [
@@ -469,6 +476,7 @@ describe('Web Audio playback session', () => {
           ...lane,
           instrument: { type: 'patch', patchPreset: 'chip', oscillatorType: 'pulse', chip },
           chipShape: { initialValue: 0.125, changes: [{ when: 0.5, value: 0.75 }], curves: [] },
+          notes: lane.notes.map((note) => ({ ...note, parameterEnvelope })),
         },
       ],
     }
@@ -489,6 +497,7 @@ describe('Web Audio playback session', () => {
     )
     expect(on).toHaveBeenCalledOnce()
     expect(on.mock.calls[0]?.[8]).toBe(context.sources[0])
+    expect(on.mock.calls[0]?.[9]).toBe(parameterEnvelope)
     expect(context.sources[0]?.offset.values).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ value: 0.125 }),

@@ -155,6 +155,52 @@ describe('bundled Chip patch', () => {
     }
   })
 
+  it('adds a signed parameter ADSR to the live baseline and releases both envelopes', () => {
+    const { context, worklets, gains } = audio()
+    const patch = createPatch(CHIP_PATCH, context, {
+      config: { outputFilter: false, oscillatorType: 'phase-modulation', modulationRatio: '8:12' },
+    }) as PlayableSynthPatch
+    const shape = new Node()
+    const padsr = { attack: 0.01, decay: 0.02, sustain: 0.25, release: 0.05, amount: -0.25 }
+    const off = patch.on(
+      new Node() as unknown as AudioNode,
+      1,
+      new Node() as unknown as AudioNode,
+      0.8,
+      0,
+      0.12,
+      0.5,
+      0.1,
+      shape,
+      padsr,
+    )
+    const oscillator = worklets.find((node) => node.name === 'sw-patch-chip-oscillator')!
+    expect(oscillator.options.processorOptions).toMatchObject({ carrier: 8, modulator: 12 })
+    const depth = oscillator.parameters.get('modulationDepth')
+    const envelopes = worklets.filter((node) => node.name === 'sw-patch-chip-envelope')
+    expect(envelopes).toHaveLength(2)
+    const parameterEnvelope = envelopes[0]!
+    expect(parameterEnvelope.options.processorOptions).toEqual({
+      attack: 0.01,
+      decay: 0.02,
+      sustain: 0.25,
+      release: 0.05,
+      velocity: 1,
+      rate: 240,
+      curve: 'linear',
+    })
+    expect(gains[0]?.gain.value).toBe(-0.25)
+    expect(shape.connect).toHaveBeenCalledWith(depth)
+    expect(parameterEnvelope.connect).toHaveBeenCalledWith(gains[0])
+    expect(gains[0]?.connect).toHaveBeenCalledWith(depth)
+    const cutoff = Number(off(2))
+    for (const envelope of envelopes) {
+      expect(envelope.parameters.get('gate')?.setValueAtTime).toHaveBeenCalledWith(0, 2)
+      expect(envelope.parameters.get('stopped')?.setValueAtTime).toHaveBeenCalledWith(1, cutoff)
+    }
+    patch.dispose()
+  })
+
   it.each([
     ['noise-93', 'noise93Seed', 2],
     ['noise-127', 'noise127Seed', 7],
@@ -177,7 +223,8 @@ describe('bundled Chip patch', () => {
     ["ChipOscillatorNode(type = 'sawtooth')", 'type'],
     ['ChipOscillatorNode(duty = 1.3)', 'duty'],
     ["ChipOscillatorNode(type = 'triangle', triangleRise = -1)", 'triangleRise'],
-    ["ChipOscillatorNode(type = 'phase-modulation', modulationRatio = '2:4')", 'ratio'],
+    ["ChipOscillatorNode(type = 'phase-modulation', modulationRatio = '2:128')", 'ratio'],
+    ["ChipOscillatorNode(type = 'phase-modulation', carrierIndex = 0)", 'indices'],
     ["ChipOscillatorNode(type = 'phase-modulation', modulationDepth = 1.5)", 'modulationDepth'],
     ["ChipPitchNode(mode = 'missing')", 'mode'],
     ['ChipPitchNode(clockRate = 0)', 'clockRate'],

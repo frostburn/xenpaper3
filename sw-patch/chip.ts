@@ -1,4 +1,4 @@
-import { clamp, gcd } from 'xen-dev-utils'
+import { clamp } from 'xen-dev-utils'
 
 export const CHIP_OSCILLATOR_TYPES = [
   'pulse',
@@ -21,14 +21,26 @@ export const isChipNoiseType = (type: ChipOscillatorType): type is keyof typeof 
 
 export const CHIP_PULSE_DUTIES = [0.125, 0.25, 0.5, 0.75] as const
 export const CHIP_TRIANGLE_RISES = [0, 0.25, 0.5, 0.75, 1] as const
-const chipOperatorIndices = [1, 2, 3, 4, 5, 6, 7]
-export const CHIP_PHASE_RATIOS = chipOperatorIndices.flatMap((carrier) =>
-  chipOperatorIndices
-    .filter((modulator) => gcd(carrier, modulator) === 1)
-    .map((modulator) => `${carrier}:${modulator}`),
-)
+export const CHIP_PHASE_POSITIONS = 256
+export const CHIP_MAX_OPERATOR_INDEX = CHIP_PHASE_POSITIONS / 2 - 1
 export const DEFAULT_CHIP_PHASE_RATIO = '1:2'
 export const DEFAULT_CHIP_PHASE_DEPTH = 0.125
+
+export function isChipOperatorIndex(value: number): boolean {
+  return Number.isInteger(value) && value >= 1 && value <= CHIP_MAX_OPERATOR_INDEX
+}
+
+export function parseChipPhaseRatio(
+  value: string,
+): [carrier: number, modulator: number] | undefined {
+  const match = /^([1-9]\d*):([1-9]\d*)$/.exec(value)
+  if (!match) return undefined
+  const carrier = Number(match[1])
+  const modulator = Number(match[2])
+  return isChipOperatorIndex(carrier) && isChipOperatorIndex(modulator)
+    ? [carrier, modulator]
+    : undefined
+}
 
 export function quantizeChipTriangleRise(rise: number): number {
   if (!(rise >= 0 && rise <= 1)) {
@@ -107,21 +119,22 @@ export function chipWaveform(
         (_, index) => (2 * (index < 16 ? 15 - index : index - 16)) / 15 - 1,
       )
     case 'phase-modulation': {
-      if (!CHIP_PHASE_RATIOS.includes(modulationRatio)) {
+      const indices = parseChipPhaseRatio(modulationRatio)
+      if (!indices) {
         throw new RangeError(`Unknown Chip phase modulation ratio: ${modulationRatio}`)
       }
       if (!(modulationDepth >= 0 && modulationDepth <= 1)) {
         throw new RangeError('Chip modulationDepth must be between 0 and 1 carrier cycle')
       }
-      const [carrier, modulator] = modulationRatio.split(':').map(Number)
+      const [carrier, modulator] = indices
       const phaseMask = CHIP_SINE.length - 1
       // Two sine operators address a fixed-point lookup table, with phase modulation
       // added to the carrier's address. The table covers one period of the shared clock.
-      return Float64Array.from({ length: 256 }, (_, index) => {
-        const phase = index * (CHIP_SINE.length / 256)
-        const modulation = CHIP_SINE[(phase * modulator!) & phaseMask]!
+      return Float64Array.from({ length: CHIP_PHASE_POSITIONS }, (_, index) => {
+        const phase = index * (CHIP_SINE.length / CHIP_PHASE_POSITIONS)
+        const modulation = CHIP_SINE[(phase * modulator) & phaseMask]!
         const phaseOffset = Math.round(modulation * modulationDepth * CHIP_SINE.length)
-        return CHIP_SINE[(phase * carrier! + phaseOffset) & phaseMask]!
+        return CHIP_SINE[(phase * carrier + phaseOffset) & phaseMask]!
       })
     }
     case 'noise-93':

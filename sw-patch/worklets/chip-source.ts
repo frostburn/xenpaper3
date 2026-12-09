@@ -1,6 +1,7 @@
 import { centsToValue, clamp, valueToCents } from 'xen-dev-utils'
 import {
   CHIP_PULSE_DUTIES,
+  CHIP_PHASE_POSITIONS,
   CHIP_SINE,
   CHIP_TIMER_CLOCK,
   CHIP_TIMER_MAX_PERIOD,
@@ -77,7 +78,7 @@ class SwPatchChipOscillatorProcessor extends SwPatchScheduledSourceProcessor {
         : Math.floor(16 * (phase - fall) / shape)
       return 2 * level / 15 - 1
     }
-    const address = Math.floor(256 * phase) * (chipSine.length / 256)
+    const address = Math.floor(${CHIP_PHASE_POSITIONS} * phase) * (chipSine.length / ${CHIP_PHASE_POSITIONS})
     const mask = chipSine.length - 1
     const modulation = chipSine[(this.modulator * address) & mask]
     const offset = Math.round(modulation * shape * chipSine.length)
@@ -92,8 +93,8 @@ class SwPatchChipOscillatorProcessor extends SwPatchScheduledSourceProcessor {
     const shape = this.type === 'pulse'
       ? chipPulseDuty(chipParamAt(parameters.duty, sample))
       : this.type === 'triangle'
-        ? Math.round(chipParamAt(parameters.triangleRise, sample) * chipRiseCount) / chipRiseCount
-        : chipParamAt(parameters.modulationDepth, sample)
+        ? Math.round(chipClamp(0, 1, chipParamAt(parameters.triangleRise, sample)) * chipRiseCount) / chipRiseCount
+        : chipClamp(0, 1, chipParamAt(parameters.modulationDepth, sample))
     for (let index = 0; index < chipOversampling; index++) {
       this.history[this.position] = audible ? this.wave(this.phase, shape) : 0
       this.position = (this.position + 1) & chipFilterMask

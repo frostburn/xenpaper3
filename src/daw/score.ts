@@ -35,6 +35,10 @@ export interface EnvelopeSettings {
   readonly release: number
 }
 
+export interface ParameterEnvelopeSettings extends EnvelopeSettings {
+  readonly amount: number
+}
+
 export interface EffectSettings {
   readonly delayTime: number
   readonly feedback: number
@@ -71,6 +75,7 @@ export interface ScheduledLaneNote {
   readonly sample?: string
   readonly velocity: number
   readonly envelope: EnvelopeSettings
+  readonly parameterEnvelope?: ParameterEnvelopeSettings
   readonly glissando?: readonly PitchGlideSegment[]
   /** Clip-source spans which contributed to this sounding event. */
   readonly sourceRanges: readonly SourceRange[]
@@ -241,6 +246,52 @@ const adsrExtension: DirectiveExtension = {
   },
 }
 
+const parameterAdsrExtension: DirectiveExtension = {
+  name: 'padsr',
+  stateKey: 'padsr',
+  apply(directive, context) {
+    const args = directive.arguments
+    if (args.length < 4 || args.length > 5 || args.some((arg) => arg.type === 'NamedArgument')) {
+      throw new Error(
+        '@padsr takes attack, decay, sustain, release, and an optional signed amount.',
+      )
+    }
+    const { state, diagnostics } = evaluateEnvelope(
+      args.slice(0, 4).map((expression, index) => ({
+        name: ENVELOPE_PARAMETERS[index]!,
+        expression: expression as Expression,
+      })),
+      context,
+      DEFAULT_ENVELOPE,
+    )
+    if (
+      [state.attack, state.decay, state.release].some((time) => !Number.isFinite(time) || time < 0)
+    ) {
+      throw new Error('@padsr times must be finite and non-negative.')
+    }
+    if (!(state.sustain >= 0 && state.sustain <= 1)) {
+      throw new Error('@padsr sustain must be between 0% and 100%.')
+    }
+    let amount = 1
+    const amountExpression = args[4]
+    if (amountExpression) {
+      const result = evaluateExpression(amountExpression as Expression, context)
+      diagnostics.push(...result.diagnostics)
+      if (
+        !('value' in result) ||
+        result.value.kind !== 'scalar' ||
+        !result.value.value.dimensions.isDimensionless
+      ) {
+        throw new Error('@padsr amount must be a dimensionless level.')
+      }
+      amount = Number(result.value.value)
+      if (!(amount >= -1 && amount <= 1))
+        throw new Error('@padsr amount must be between -100% and 100%.')
+    }
+    return { state: Object.freeze({ ...state, amount }), diagnostics }
+  },
+}
+
 export interface SpreadSettings {
   readonly value: number
 }
@@ -288,6 +339,7 @@ const chipShapeExtensions: DirectiveExtension[] = CHIP_SHAPE_PARAMETERS.map((nam
 export const ENVELOPE_EXTENSIONS = [
   envelopeExtension,
   adsrExtension,
+  parameterAdsrExtension,
   spreadExtension,
   ...chipShapeExtensions,
 ]
@@ -506,6 +558,9 @@ export const realizeScoreNotes = (
       sample: samples.length ? event.label : undefined,
       velocity: event.dynamic.valueOf(),
       envelope: (event.directiveState.patch as EnvelopeSettings | undefined) ?? DEFAULT_ENVELOPE,
+      ...(event.directiveState.padsr
+        ? { parameterEnvelope: event.directiveState.padsr as ParameterEnvelopeSettings }
+        : {}),
       sourceRanges: eventSourceRanges(event),
       glissando:
         !samples.length && event.automation

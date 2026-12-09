@@ -1,10 +1,10 @@
 import {
   CHIP_NOISE_SEEDS,
   CHIP_OSCILLATOR_TYPES,
-  CHIP_PHASE_RATIOS,
   CHIP_PULSE_DUTIES,
   DEFAULT_CHIP_PHASE_DEPTH,
   DEFAULT_CHIP_PHASE_RATIO,
+  parseChipPhaseRatio,
   type ChipOscillatorType,
 } from '../../sw-patch'
 
@@ -88,7 +88,7 @@ export const isChipSettings = (value: unknown): value is ChipSettings => {
         settings.triangleRise <= 1)) &&
     (settings.modulationRatio === undefined ||
       (typeof settings.modulationRatio === 'string' &&
-        CHIP_PHASE_RATIOS.includes(settings.modulationRatio))) &&
+        parseChipPhaseRatio(settings.modulationRatio) !== undefined)) &&
     (settings.modulationDepth === undefined ||
       (typeof settings.modulationDepth === 'number' &&
         settings.modulationDepth >= 0 &&

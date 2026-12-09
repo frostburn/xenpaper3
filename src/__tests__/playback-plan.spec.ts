@@ -38,6 +38,39 @@ describe('DAW playback planning', () => {
       expect(planned.chipShape?.curves[0]?.values.slice(-1)[0]).toBeCloseTo(0.75)
     },
   )
+  it('uses the prevailing parameter ADSR separately from note volume and the lane baseline', () => {
+    const project = createDefaultProject()
+    const lane = project.instrumentLanes[0]!
+    if (lane.kind !== 'instrument') throw new Error('Expected pitched lane')
+    lane.instrument = { type: 'patch', patchPreset: 'chip', oscillatorType: 'phase-modulation' }
+    lane.source = '@modulationDepth(30%) @padsr(5ms, 90ms, 25%, 100ms, 37.5%)'
+    lane.clips = [
+      {
+        id: 'notes',
+        start: beat(0),
+        length: beat(4),
+        source: 'C @padsr(10ms, 40ms, 50%, 80ms, -20%) D @padsr(10ms, 40ms, 50%, 80ms) E',
+      },
+    ]
+    const planned = createPlaybackPlan(project).lanes[0]!
+    if (planned.kind !== 'instrument') throw new Error('Expected pitched lane')
+    expect(planned.chipShape?.initialValue).toBeCloseTo(0.3)
+    expect(planned.notes.map((note) => note.parameterEnvelope)).toEqual([
+      { attack: 0.005, decay: 0.09, sustain: 0.25, release: 0.1, amount: 0.375 },
+      { attack: 0.01, decay: 0.04, sustain: 0.5, release: 0.08, amount: -0.2 },
+      { attack: 0.01, decay: 0.04, sustain: 0.5, release: 0.08, amount: 1 },
+    ])
+    expect(planned.notes[0]?.envelope).toEqual(planned.notes[1]?.envelope)
+  })
+
+  it.each([
+    '@padsr(5ms, 90ms, 25%) C',
+    '@padsr(-5ms, 90ms, 25%, 100ms) C',
+    '@padsr(5ms, 90ms, 125%, 100ms) C',
+    '@padsr(5ms, 90ms, 25%, 100ms, 2Hz) C',
+  ])('reports invalid parameter ADSRs in clip source: %s', (source) => {
+    expect(() => parseClipNotes(source)).toThrow(/@padsr/)
+  })
   it('clips adjacent signal ramps independently across tempo changes', () => {
     const curves = compileSignalCurves(
       [

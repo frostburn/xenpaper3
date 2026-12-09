@@ -9,6 +9,8 @@ config envelopeRate: number = 240
 config volumeCurve: string = 'linear'
 config outputFilter: boolean = true
 
+type ParameterEnvelope = { attack: Duration, decay: Duration, sustain: Level, release: Duration, amount: Level }
+
 fn on(
     destination: AudioNode,
     start: Instant,
@@ -19,6 +21,7 @@ fn on(
     sustain: Level = 50%,
     release: Duration = 40ms,
     shape: AudioSignal<Level> = null,
+    padsr: ParameterEnvelope = null,
 ):
     seed = null
     if oscillatorType == 'noise-93':
@@ -33,17 +36,31 @@ fn on(
         seed = seed,
         modulationRatio = modulationRatio,
     )
+    shapeParameter = null
+    if oscillatorType == 'pulse':
+        shapeParameter = osc.duty
+    elif oscillatorType == 'triangle':
+        shapeParameter = osc.triangleRise
+    elif oscillatorType == 'phase-modulation':
+        shapeParameter = osc.modulationDepth
+
+    parameterEnvelope = null
     until osc:ended:
-        if shape:
-            if oscillatorType == 'pulse':
-                osc.duty.value = 0
-                shape -> osc.duty
-            elif oscillatorType == 'triangle':
-                osc.triangleRise.value = 0
-                shape -> osc.triangleRise
-            elif oscillatorType == 'phase-modulation':
-                osc.modulationDepth.value = 0
-                shape -> osc.modulationDepth
+        if shapeParameter and shape:
+            shapeParameter.value = 0
+            shape -> shapeParameter
+        if shapeParameter and padsr and padsr.amount:
+            parameterEnvelope = ChipEnvelopeNode(
+                attack = padsr.attack,
+                decay = padsr.decay,
+                sustain = padsr.sustain,
+                release = padsr.release,
+                rate = envelopeRate,
+                curve = 'linear',
+            )
+            parameterAmount = GainNode(gain = padsr.amount)
+            parameterEnvelope -> parameterAmount -> shapeParameter
+            parameterEnvelope.start(start)
         envelope = ChipEnvelopeNode(
             attack = attack,
             decay = decay,
@@ -74,6 +91,9 @@ fn on(
     ret once fn off(end: Instant):
         @(end) envelope.gate = 0
         cutOff = end + release + 1s / envelopeRate + 50ms
+        if parameterEnvelope:
+            @(end) parameterEnvelope.gate = 0
+            parameterEnvelope.stop(cutOff)
         envelope.stop(cutOff)
         osc.stop(cutOff)
         ret cutOff

@@ -3,10 +3,12 @@ import { AperiodicOscillator, UnisonOscillator } from 'aperiodic-oscillator'
 import { createAperiodicTimbres, createPeriodicTimbres } from './timbre.js'
 import {
   CHIP_OSCILLATOR_TYPES,
-  CHIP_PHASE_RATIOS,
+  CHIP_MAX_OPERATOR_INDEX,
   DEFAULT_CHIP_PHASE_RATIO,
   getChipPeriodicWave,
   isChipNoiseType,
+  isChipOperatorIndex,
+  parseChipPhaseRatio,
   type ChipOscillatorType,
 } from './chip.js'
 import { MULTI_MATH_FUNCTIONS, UNARY_MATH_FUNCTIONS, WORKLET_SOURCE } from './worklets/source.js'
@@ -852,10 +854,20 @@ export class PatchRuntime {
           throw new RangeError(`ChipOscillatorNode ${key} must be between 0 and 1`)
       }
       const ratio = String(options.modulationRatio ?? DEFAULT_CHIP_PHASE_RATIO)
-      if (type === 'phase-modulation' && !CHIP_PHASE_RATIOS.includes(ratio)) {
+      const indices = parseChipPhaseRatio(ratio)
+      if (type === 'phase-modulation' && !indices) {
         throw new RangeError(`Unknown Chip phase modulation ratio: ${ratio}`)
       }
-      const [carrier, modulator] = ratio.split(':').map(Number)
+      const carrier = Number(options.carrierIndex ?? indices?.[0] ?? 1)
+      const modulator = Number(options.modulatorIndex ?? indices?.[1] ?? 2)
+      if (
+        type === 'phase-modulation' &&
+        (!isChipOperatorIndex(carrier) || !isChipOperatorIndex(modulator))
+      ) {
+        throw new RangeError(
+          `Chip operator indices must be integers from 1 to ${CHIP_MAX_OPERATOR_INDEX}`,
+        )
+      }
       return this.createUtilitySource('sw-patch-chip-oscillator', [options], {
         type,
         carrier,

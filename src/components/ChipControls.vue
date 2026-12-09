@@ -3,10 +3,12 @@ import { computed, ref, useId } from 'vue'
 import { valueToCents } from 'xen-dev-utils'
 import {
   CHIP_NOISE_SEEDS,
-  CHIP_PHASE_RATIOS,
+  CHIP_MAX_OPERATOR_INDEX,
   CHIP_TRIANGLE_RISES,
   chipTimerFrequency,
   isChipNoiseType,
+  isChipOperatorIndex,
+  parseChipPhaseRatio,
   quantizeChipTriangleRise,
 } from '../../sw-patch'
 import {
@@ -39,6 +41,9 @@ const triangleRise = computed(() =>
 const modulationDepth = computed(
   () => settings.value.modulationDepth ?? DEFAULT_CHIP_SETTINGS.modulationDepth,
 )
+const operatorIndices = computed(() =>
+  parseChipPhaseRatio(settings.value.modulationRatio ?? DEFAULT_CHIP_SETTINGS.modulationRatio)!,
+)
 const seedControl = computed(() => {
   const type = props.oscillatorType
   if (!isChipNoiseType(type)) return undefined
@@ -53,6 +58,17 @@ const seedControl = computed(() => {
 function update<K extends keyof ChipSettings>(key: K, value: ChipSettings[K]) {
   const next = { ...settings.value, [key]: value }
   if (isChipSettings(next)) settings.value = next
+}
+
+function updateOperator(index: 0 | 1, input: HTMLInputElement) {
+  const value = input.valueAsNumber
+  if (!isChipOperatorIndex(value)) {
+    input.value = String(operatorIndices.value[index])
+    return
+  }
+  const indices = [...operatorIndices.value]
+  indices[index] = value
+  update('modulationRatio', indices.join(':'))
 }
 </script>
 
@@ -83,17 +99,29 @@ function update<K extends keyof ChipSettings>(key: K, value: ChipSettings[K]) {
       </select>
     </label>
     <template v-else-if="oscillatorType === 'phase-modulation'">
-      <label :for="`${prefix}-modulation-ratio`">
-        Carrier : modulator
-        <select
-          :id="`${prefix}-modulation-ratio`"
-          :value="settings.modulationRatio ?? DEFAULT_CHIP_SETTINGS.modulationRatio"
-          @change="update('modulationRatio', ($event.target as HTMLSelectElement).value)"
-        >
-          <option v-for="ratio in CHIP_PHASE_RATIOS" :key="ratio" :value="ratio">
-            {{ ratio }}
-          </option>
-        </select>
+      <label :for="`${prefix}-carrier-index`">
+        Carrier index
+        <input
+          :id="`${prefix}-carrier-index`"
+          type="number"
+          min="1"
+          :max="CHIP_MAX_OPERATOR_INDEX"
+          step="1"
+          :value="operatorIndices[0]"
+          @change="updateOperator(0, $event.target as HTMLInputElement)"
+        />
+      </label>
+      <label :for="`${prefix}-modulator-index`">
+        Modulator index
+        <input
+          :id="`${prefix}-modulator-index`"
+          type="number"
+          min="1"
+          :max="CHIP_MAX_OPERATOR_INDEX"
+          step="1"
+          :value="operatorIndices[1]"
+          @change="updateOperator(1, $event.target as HTMLInputElement)"
+        />
       </label>
       <label :for="`${prefix}-modulation-depth`">
         Modulation depth

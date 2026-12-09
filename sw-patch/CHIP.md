@@ -1,9 +1,7 @@
 # Chip synthesis for arbitrary tunings
 
-This is an alternative to [PR #376](https://github.com/frostburn/xenpaper3/pull/376),
-built from the same base. It explores fixed digital waveform sequences and
-clocked volume control while retaining Xenpaper's arbitrary pitch and polyphony.
-It is a hybrid instrument, not an emulator of a particular console.
+Chip combines fixed digital waveform sequences and clocked volume control
+with Xenpaper's arbitrary pitch and polyphony.
 
 ## Audition
 
@@ -38,17 +36,6 @@ Existing score envelopes remain in effect. For a punchier comparison, try:
 @adsr(0ms, 120ms, 60%, 40ms)
 ```
 
-## The architectural difference
-
-| Property | Cycle-aligned Retro (#376) | Chip |
-| --- | --- | --- |
-| Pitch | Period rounded/dithered to an internal sample grid | Fractional-frequency oscillator; exact by default |
-| Waveform resolution | Number of internal samples per period changes with pitch | Fixed phase sequence played faster or slower |
-| Playback reconstruction | Linear interpolation after optional undersampling | Native band-limited noise tables, filtered oversampling for live wave shapes |
-| Noise | Multilevel random values or seeded 32-bin table | Configurable LFSR sequences or a seeded 32-bin table |
-| Envelope | Continuous ADSR followed by amplitude quantization | Independent ticked ADSR and 16-level output |
-| Pitch error experiment | Changes with output sample rate and undersampling | Optional virtual timer grid independent of output sample rate |
-
 Increasing a note's pitch still removes harmonics as they approach the playback
 bandwidth. The fixed source sequence is preserved; its final audible waveform
 cannot retain arbitrarily fast steps above Nyquist.
@@ -66,8 +53,9 @@ cannot retain arbitrarily fast steps above Nyquist.
 - **Phase modulation:** two sine operators use a 10-bit phase address and a
   signed 12-bit amplitude lookup. The modulator shifts the carrier's lookup
   phase by up to one cycle in either direction. Both operators share a
-  256-position phase grid. The ordered carrier and modulator
-  indices run from 1 to 7, with common factors removed.
+  256-position phase grid. Set the carrier and modulator indices independently
+  from 1 to 127, below the phase grid's Nyquist limit. Each index multiplies
+  the note frequency.
 - **Short noise (93/31):** a 15-bit XOR LFSR with taps 0 and 6. The default
   seed of 1 gives 93 states. Seeds from 1 to 32767 are accepted, and some give
   31 states.
@@ -104,7 +92,8 @@ polyphonic mixes and lane gains can still require ordinary mixing adjustments.
 `ChipOscillatorNode(type = 'pulse', frequency = 440Hz, detune = 0c)` exposes
 `frequency`, `detune`, `start()` and `stop()`.
 Types are `pulse`, `triangle`, `phase-modulation`, `noise-93`, `noise-127`, and
-`cycling-noise`. `modulationRatio = '1:2'` selects a phase modulation timbre.
+`cycling-noise`. `carrierIndex = 1` and `modulatorIndex = 2` set the phase
+modulation operators. `modulationRatio = '1:2'` also supplies both indices.
 Pulse, triangle, and phase modulation share a free-running oscillator worklet.
 It oversamples fourfold and filters before decimating. `duty`, `triangleRise`, and
 `modulationDepth` are audio-rate parameters with defaults 25%, 50%, and 12.5%.
@@ -115,13 +104,13 @@ exposes `noise93Seed`, `noise127Seed`, and `cyclingNoiseSeed` separately. Native
 waveforms are cached per audio context by the settings that affect the shape.
 
 ```swpatch
-osc = ChipOscillatorNode(type = 'phase-modulation', modulationRatio = '2:3')
+osc = ChipOscillatorNode(type = 'phase-modulation', carrierIndex = 2, modulatorIndex = 3)
 @(start) osc.modulationDepth = 0%
 @(start + 250ms; linear) osc.modulationDepth = 50%
 osc.start(start)
 ```
 
-The bundled patch's optional final `on()` argument is an audio signal that
+The first optional `on()` argument after release is an audio signal that
 sets the selected waveform's shape parameter. In the DAW, the lane settings
 provide the starting value. Use `@duty`, `@triangleRise`, or `@modulationDepth`
 in the lane source to set a new value or ramp between values, for example:
@@ -129,6 +118,19 @@ in the lane source to set a new value or ramp between values, for example:
 ```xenpaper
 @ramp @modulationDepth(0%)
 ; @modulationDepth(50%)
+```
+
+Use `@padsr(attack, decay, sustain, release, amount)` to add a separate
+per-note envelope to the active shape. `amount` is a signed offset at the
+attack peak and defaults to `100%`. Sustain scales that offset, and note-off
+releases it back to zero. The result is bounded to 0–100% before duty or rise
+rounding. The parameter envelope uses Chip's envelope clock and linear levels.
+Use an amount of `0%` to disable an inherited envelope.
+For example, on a phase-modulated lane:
+
+```xenpaper
+@modulationDepth(12.5%)
+@padsr(5ms, 90ms, 25%, 100ms, 37.5%)
 ```
 
 `ChipPitchNode(mode = 'exact', clockRate = 111860.8125)` accepts a pitch signal

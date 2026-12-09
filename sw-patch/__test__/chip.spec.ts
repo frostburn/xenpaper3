@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   CHIP_OSCILLATOR_TYPES,
-  CHIP_PHASE_RATIOS,
   CHIP_PULSE_DUTIES,
   CHIP_TIMER_CLOCK,
   chipFourierCoefficients,
@@ -9,6 +8,7 @@ import {
   chipTimerFrequency,
   chipWaveform,
   getChipPeriodicWave,
+  parseChipPhaseRatio,
   quantizeChipTriangleRise,
 } from '../chip'
 
@@ -19,13 +19,11 @@ describe('chip phase waveforms', () => {
     ])
   })
 
-  it('keeps every reduced ordered phase ratio up to seven, including the 1:1 timbre', () => {
-    expect(CHIP_PHASE_RATIOS).toHaveLength(35)
-    expect(CHIP_PHASE_RATIOS).toContain('1:1')
-    expect(CHIP_PHASE_RATIOS).toContain('6:7')
-    expect(CHIP_PHASE_RATIOS).toContain('7:6')
-    expect(CHIP_PHASE_RATIOS).not.toContain('2:4')
-    expect(CHIP_PHASE_RATIOS).not.toContain('1:8')
+  it('allows independent integer operator indices and preserves their literal multipliers', () => {
+    expect(parseChipPhaseRatio('2:4')).toEqual([2, 4])
+    expect(parseChipPhaseRatio('127:8')).toEqual([127, 8])
+    expect(parseChipPhaseRatio('128:1')).toBeUndefined()
+    expect(parseChipPhaseRatio('1:0')).toBeUndefined()
   })
 
   it('adds sidebands around the carrier as phase depth increases', () => {

@@ -1837,7 +1837,8 @@ describe('DawView', () => {
     await waveform.setValue('triangle')
     await wrapper.get('select[id$="-triangle-rise"]').setValue('0.25')
     await waveform.setValue('phase-modulation')
-    await wrapper.get('select[id$="-modulation-ratio"]').setValue('7:6')
+    await wrapper.get('input[id$="-carrier-index"]').setValue('8')
+    await wrapper.get('input[id$="-modulator-index"]').setValue('12')
     await wrapper.get('input[id$="-modulation-depth"]').setValue('0.25')
     await waveform.setValue('noise-93')
     await wrapper.get('input[id$="-noise-seed"]').setValue('609')
@@ -1856,7 +1857,7 @@ describe('DawView', () => {
         ...DEFAULT_CHIP_SETTINGS,
         duty: 0.125,
         triangleRise: 0.25,
-        modulationRatio: '7:6',
+        modulationRatio: '8:12',
         modulationDepth: 0.25,
         noise93Seed: 609,
         noise127Seed: 7,

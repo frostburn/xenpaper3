@@ -33,7 +33,7 @@ describe('saved Chip settings', () => {
   it.each([
     { duty: 0.3 },
     { triangleRise: 1.01 },
-    { modulationRatio: '2:4' },
+    { modulationRatio: '2:128' },
     { modulationDepth: -0.5 },
     { noise93Seed: 0 },
     { noise127Seed: 128 },
