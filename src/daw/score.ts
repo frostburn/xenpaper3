@@ -267,9 +267,7 @@ const parameterAsrExtension: DirectiveExtension = {
     if ([attack, release].some((time) => !Number.isFinite(time) || time < 0)) {
       throw new Error('@pasr times must be finite and non-negative.')
     }
-    if (!(sustain >= -1 && sustain <= 1)) {
-      throw new Error('@pasr sustain must be between -100% and 100%.')
-    }
+    if (!Number.isFinite(sustain)) throw new Error('@pasr sustain must be finite.')
     return { state: Object.freeze({ attack, sustain, release }), diagnostics }
   },
 }
@@ -314,7 +312,10 @@ const chipShapeExtensions: DirectiveExtension[] = CHIP_SHAPE_PARAMETERS.map((nam
       throw new Error(`@${name} requires a dimensionless level.`)
     }
     const value = Number(result.value.value)
-    if (!(value >= 0 && value <= 1)) throw new Error(`@${name} must be between 0% and 100%.`)
+    if (!Number.isFinite(value)) throw new Error(`@${name} must be finite.`)
+    if (name !== 'modulationDepth' && !(value >= 0 && value <= 1)) {
+      throw new Error(`@${name} must be between 0% and 100%.`)
+    }
     return { state: Object.freeze({ value }), diagnostics: result.diagnostics }
   },
 }))

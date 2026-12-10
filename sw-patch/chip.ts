@@ -123,8 +123,8 @@ export function chipWaveform(
       if (!indices) {
         throw new RangeError(`Unknown Chip phase modulation ratio: ${modulationRatio}`)
       }
-      if (!(modulationDepth >= 0 && modulationDepth <= 1)) {
-        throw new RangeError('Chip modulationDepth must be between 0 and 1 carrier cycle')
+      if (!Number.isFinite(modulationDepth)) {
+        throw new RangeError('Chip modulationDepth must be finite')
       }
       const [carrier, modulator] = indices
       const phaseMask = CHIP_SINE.length - 1
@@ -133,7 +133,7 @@ export function chipWaveform(
       return Float64Array.from({ length: CHIP_PHASE_POSITIONS }, (_, index) => {
         const phase = index * (CHIP_SINE.length / CHIP_PHASE_POSITIONS)
         const modulation = CHIP_SINE[(phase * modulator) & phaseMask]!
-        const phaseOffset = Math.round(modulation * modulationDepth * CHIP_SINE.length)
+        const phaseOffset = Math.round(((modulation * modulationDepth) % 1) * CHIP_SINE.length)
         return CHIP_SINE[(phase * carrier + phaseOffset) & phaseMask]!
       })
     }

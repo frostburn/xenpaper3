@@ -55,7 +55,7 @@ class SwPatchChipOscillatorProcessor extends SwPatchScheduledSourceProcessor {
       { name: 'detune', defaultValue: 0 },
       { name: 'duty', defaultValue: 0.25, minValue: 0, maxValue: 1 },
       { name: 'triangleRise', defaultValue: 0.5, minValue: 0, maxValue: 1 },
-      { name: 'modulationDepth', defaultValue: ${DEFAULT_CHIP_PHASE_DEPTH}, minValue: 0, maxValue: 1 },
+      { name: 'modulationDepth', defaultValue: ${DEFAULT_CHIP_PHASE_DEPTH} },
     ]
   }
   constructor({ processorOptions }) {
@@ -81,7 +81,7 @@ class SwPatchChipOscillatorProcessor extends SwPatchScheduledSourceProcessor {
     const address = Math.floor(${CHIP_PHASE_POSITIONS} * phase) * (chipSine.length / ${CHIP_PHASE_POSITIONS})
     const mask = chipSine.length - 1
     const modulation = chipSine[(this.modulator * address) & mask]
-    const offset = Math.round(modulation * shape * chipSine.length)
+    const offset = Math.round(((modulation * shape) % 1) * chipSine.length)
     return chipSine[(this.carrier * address + offset) & mask]
   }
   valueAt(_time, sample, parameters) {
@@ -94,7 +94,7 @@ class SwPatchChipOscillatorProcessor extends SwPatchScheduledSourceProcessor {
       ? chipPulseDuty(chipParamAt(parameters.duty, sample))
       : this.type === 'triangle'
         ? Math.round(chipClamp(0, 1, chipParamAt(parameters.triangleRise, sample)) * chipRiseCount) / chipRiseCount
-        : chipClamp(0, 1, chipParamAt(parameters.modulationDepth, sample))
+        : chipParamAt(parameters.modulationDepth, sample)
     for (let index = 0; index < chipOversampling; index++) {
       this.history[this.position] = audible ? this.wave(this.phase, shape) : 0
       this.position = (this.position + 1) & chipFilterMask

@@ -1839,7 +1839,9 @@ describe('DawView', () => {
     await waveform.setValue('phase-modulation')
     await wrapper.get('input[id$="-carrier-index"]').setValue('8')
     await wrapper.get('input[id$="-modulator-index"]').setValue('12')
-    await wrapper.get('input[id$="-modulation-depth"]').setValue('0.25')
+    const depth = wrapper.get('input[id$="-modulation-depth"]')
+    expect(depth.attributes('max')).toBe('1.5')
+    await depth.setValue('1.5')
     await waveform.setValue('noise-93')
     await wrapper.get('input[id$="-noise-seed"]').setValue('609')
     await waveform.setValue('noise-127')
@@ -1858,7 +1860,7 @@ describe('DawView', () => {
         duty: 0.125,
         triangleRise: 0.25,
         modulationRatio: '8:12',
-        modulationDepth: 0.25,
+        modulationDepth: 1.5,
         noise93Seed: 609,
         noise127Seed: 7,
         cyclingNoiseSeed: 0,

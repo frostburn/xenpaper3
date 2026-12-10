@@ -129,7 +129,7 @@ function updateOperator(index: 0 | 1, input: HTMLInputElement) {
           :id="`${prefix}-modulation-depth`"
           type="range"
           min="0"
-          max="1"
+          max="1.5"
           step="0.015625"
           :value="modulationDepth"
           @input="update('modulationDepth', ($event.target as HTMLInputElement).valueAsNumber)"

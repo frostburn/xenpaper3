@@ -155,7 +155,7 @@ describe('bundled Chip patch', () => {
     }
   })
 
-  it.each([-0.25, 0.25])('bounds the parameter offset by its signed sustain %s', (sustain) => {
+  it.each([-1.25, 1.25])('bounds the parameter offset by its signed sustain %s', (sustain) => {
     const { context, worklets, gains } = audio()
     const patch = createPatch(CHIP_PATCH, context, {
       config: { outputFilter: false, oscillatorType: 'phase-modulation', modulationRatio: '8:12' },
@@ -225,7 +225,10 @@ describe('bundled Chip patch', () => {
     ["ChipOscillatorNode(type = 'triangle', triangleRise = -1)", 'triangleRise'],
     ["ChipOscillatorNode(type = 'phase-modulation', modulationRatio = '2:128')", 'ratio'],
     ["ChipOscillatorNode(type = 'phase-modulation', carrierIndex = 0)", 'indices'],
-    ["ChipOscillatorNode(type = 'phase-modulation', modulationDepth = 1.5)", 'modulationDepth'],
+    [
+      "ChipOscillatorNode(type = 'phase-modulation', modulationDepth = 'invalid')",
+      'modulationDepth',
+    ],
     ["ChipPitchNode(mode = 'missing')", 'mode'],
     ['ChipPitchNode(clockRate = 0)', 'clockRate'],
     ['ChipEnvelopeNode(rate = 0)', 'rate'],

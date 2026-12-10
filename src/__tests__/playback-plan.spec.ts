@@ -43,35 +43,32 @@ describe('DAW playback planning', () => {
     const lane = project.instrumentLanes[0]!
     if (lane.kind !== 'instrument') throw new Error('Expected pitched lane')
     lane.instrument = { type: 'patch', patchPreset: 'chip', oscillatorType: 'phase-modulation' }
-    lane.source = '@modulationDepth(30%) @pasr(5ms, 37.5%, 100ms)'
+    lane.source = '@modulationDepth(225%) @pasr(5ms, 137.5%, 100ms)'
     lane.clips = [
       {
         id: 'notes',
         start: beat(0),
         length: beat(4),
-        source: 'C @pasr(10ms, -20%, 80ms) D @pasr(10ms, 0%, 80ms) E',
+        source: 'C @pasr(10ms, -120%, 80ms) D @pasr(10ms, 0%, 80ms) E',
       },
     ]
     const planned = createPlaybackPlan(project).lanes[0]!
     if (planned.kind !== 'instrument') throw new Error('Expected pitched lane')
-    expect(planned.chipShape?.initialValue).toBeCloseTo(0.3)
+    expect(planned.chipShape?.initialValue).toBeCloseTo(2.25)
     expect(planned.notes.map((note) => note.parameterEnvelope)).toEqual([
-      { attack: 0.005, sustain: 0.375, release: 0.1 },
-      { attack: 0.01, sustain: -0.2, release: 0.08 },
+      { attack: 0.005, sustain: 1.375, release: 0.1 },
+      { attack: 0.01, sustain: expect.closeTo(-1.2), release: 0.08 },
       { attack: 0.01, sustain: 0, release: 0.08 },
     ])
     expect(planned.notes[0]?.envelope).toEqual(planned.notes[1]?.envelope)
   })
 
-  it.each([
-    '@pasr(5ms, 25%) C',
-    '@pasr(5ms, 90ms, 25%, 100ms) C',
-    '@pasr(-5ms, 25%, 100ms) C',
-    '@pasr(5ms, -125%, 100ms) C',
-    '@pasr(5ms, 125%, 100ms) C',
-  ])('reports invalid parameter ASRs in clip source: %s', (source) => {
-    expect(() => parseClipNotes(source)).toThrow(/@pasr/)
-  })
+  it.each(['@pasr(5ms, 25%) C', '@pasr(5ms, 90ms, 25%, 100ms) C', '@pasr(-5ms, 25%, 100ms) C'])(
+    'reports invalid parameter ASRs in clip source: %s',
+    (source) => {
+      expect(() => parseClipNotes(source)).toThrow(/@pasr/)
+    },
+  )
   it('clips adjacent signal ramps independently across tempo changes', () => {
     const curves = compileSignalCurves(
       [

@@ -62,6 +62,14 @@ function renderOscillator(type: string, shape: Record<string, Float32Array>, fre
 }
 
 describe('automatable Chip oscillator', () => {
+  it('uses phase modulation depths above the slider range and below zero', () => {
+    const render = (depth: number) =>
+      renderOscillator('phase-modulation', { modulationDepth: Float32Array.of(depth) }, 440)
+    expect(render(2.25)).not.toEqual(render(1.5))
+    expect(render(1.5)).not.toEqual(render(1))
+    expect(render(-1.25)).not.toEqual(render(0))
+  })
+
   it('rounds pulse duty and triangle rise during a fractional pitch period', () => {
     const values = (first: number, second: number) =>
       Float32Array.from({ length: 400 }, (_, i) => (i < 160 ? first : second))

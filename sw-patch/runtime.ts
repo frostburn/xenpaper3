@@ -847,11 +847,17 @@ export class PatchRuntime {
     if (!CHIP_OSCILLATOR_TYPES.includes(type))
       throw new RangeError(`Unknown chip oscillator type: ${String(type)}`)
     if (!isChipNoiseType(type)) {
-      for (const key of ['duty', 'triangleRise', 'modulationDepth']) {
+      for (const key of ['duty', 'triangleRise']) {
         if (options[key] === undefined) continue
         const value = Number(options[key])
         if (!(value >= 0 && value <= 1))
           throw new RangeError(`ChipOscillatorNode ${key} must be between 0 and 1`)
+      }
+      if (
+        options.modulationDepth !== undefined &&
+        !Number.isFinite(Number(options.modulationDepth))
+      ) {
+        throw new RangeError('ChipOscillatorNode modulationDepth must be finite')
       }
       const ratio = String(options.modulationRatio ?? DEFAULT_CHIP_PHASE_RATIO)
       const indices = parseChipPhaseRatio(ratio)

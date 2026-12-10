@@ -52,7 +52,7 @@ cannot retain arbitrarily fast steps above Nyquist.
   load as triangles with 100% rise.
 - **Phase modulation:** two sine operators use a 10-bit phase address and a
   signed 12-bit amplitude lookup. The modulator shifts the carrier's lookup
-  phase by up to one cycle in either direction. Both operators share a
+  phase by a signed number of carrier cycles. Both operators share a
   256-position phase grid. Set the carrier and modulator indices independently
   from 1 to 127, below the phase grid's Nyquist limit. Each index multiplies
   the note frequency.
@@ -97,8 +97,9 @@ modulation operators. `modulationRatio = '1:2'` also supplies both indices.
 Pulse, triangle, and phase modulation share a free-running oscillator worklet.
 It oversamples fourfold and filters before decimating. `duty`, `triangleRise`, and
 `modulationDepth` are audio-rate parameters with defaults 25%, 50%, and 12.5%.
-Duty and rise use the nearest available step. Depth is a fraction of a carrier
-cycle. These controls can change while a note is sounding.
+Duty and rise use the nearest available step. Depth is measured in carrier
+cycles. The slider reaches 150%, and automation accepts any finite depth.
+These controls can change while a note is sounding.
 `seed` is a construction option for the three noise modes. The bundled patch
 exposes `noise93Seed`, `noise127Seed`, and `cyclingNoiseSeed` separately. Native
 waveforms are cached per audio context by the settings that affect the shape.
@@ -121,11 +122,11 @@ in the lane source to set a new value or ramp between values, for example:
 ```
 
 Use `@pasr(attack, sustain, release)` to add a per-note envelope to the active
-shape. Attack takes the offset from zero to the signed sustain level
-(-100% to 100%). The envelope holds that level and releases from its current
+shape. Attack takes the offset from zero to the finite signed sustain level.
+The envelope holds that level and releases from its current
 offset back to zero at note-off. Chip's envelope clock provides linear steps
-within that range. The sum of the baseline and offset is bounded to 0–100%
-before duty or rise rounding. Use `0%` sustain to disable an inherited envelope.
+within that range. Duty and rise snap the summed signal to their supported
+positions. Use `0%` sustain to disable an inherited envelope.
 For example, on a phase-modulated lane:
 
 ```xenpaper

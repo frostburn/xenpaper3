@@ -91,8 +91,7 @@ export const isChipSettings = (value: unknown): value is ChipSettings => {
         parseChipPhaseRatio(settings.modulationRatio) !== undefined)) &&
     (settings.modulationDepth === undefined ||
       (typeof settings.modulationDepth === 'number' &&
-        settings.modulationDepth >= 0 &&
-        settings.modulationDepth <= 1)) &&
+        Number.isFinite(settings.modulationDepth))) &&
     (Object.keys(CHIP_NOISE_SEED_SETTINGS) as (keyof typeof CHIP_NOISE_SEED_SETTINGS)[]).every(
       (type) => {
         const seed = settings[CHIP_NOISE_SEED_SETTINGS[type]]

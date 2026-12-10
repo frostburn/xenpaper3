@@ -34,7 +34,7 @@ describe('saved Chip settings', () => {
     { duty: 0.3 },
     { triangleRise: 1.01 },
     { modulationRatio: '2:128' },
-    { modulationDepth: -0.5 },
+    { modulationDepth: '150%' },
     { noise93Seed: 0 },
     { noise127Seed: 128 },
     { cyclingNoiseSeed: 0.5 },
