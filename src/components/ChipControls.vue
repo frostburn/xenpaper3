@@ -8,7 +8,6 @@ import {
   chipTimerFrequency,
   isChipNoiseType,
   isChipOperatorIndex,
-  parseChipPhaseRatio,
   quantizeChipTriangleRise,
 } from '../../sw-patch'
 import {
@@ -41,9 +40,6 @@ const triangleRise = computed(() =>
 const modulationDepth = computed(
   () => settings.value.modulationDepth ?? DEFAULT_CHIP_SETTINGS.modulationDepth,
 )
-const operatorIndices = computed(() =>
-  parseChipPhaseRatio(settings.value.modulationRatio ?? DEFAULT_CHIP_SETTINGS.modulationRatio)!,
-)
 const seedControl = computed(() => {
   const type = props.oscillatorType
   if (!isChipNoiseType(type)) return undefined
@@ -60,15 +56,13 @@ function update<K extends keyof ChipSettings>(key: K, value: ChipSettings[K]) {
   if (isChipSettings(next)) settings.value = next
 }
 
-function updateOperator(index: 0 | 1, input: HTMLInputElement) {
+function updateOperator(key: 'carrierIndex' | 'modulatorIndex', input: HTMLInputElement) {
   const value = input.valueAsNumber
   if (!isChipOperatorIndex(value)) {
-    input.value = String(operatorIndices.value[index])
+    input.value = String(settings.value[key] ?? DEFAULT_CHIP_SETTINGS[key])
     return
   }
-  const indices = [...operatorIndices.value]
-  indices[index] = value
-  update('modulationRatio', indices.join(':'))
+  update(key, value)
 }
 </script>
 
@@ -107,8 +101,8 @@ function updateOperator(index: 0 | 1, input: HTMLInputElement) {
           min="1"
           :max="CHIP_MAX_OPERATOR_INDEX"
           step="1"
-          :value="operatorIndices[0]"
-          @change="updateOperator(0, $event.target as HTMLInputElement)"
+          :value="settings.carrierIndex ?? DEFAULT_CHIP_SETTINGS.carrierIndex"
+          @change="updateOperator('carrierIndex', $event.target as HTMLInputElement)"
         />
       </label>
       <label :for="`${prefix}-modulator-index`">
@@ -119,8 +113,8 @@ function updateOperator(index: 0 | 1, input: HTMLInputElement) {
           min="1"
           :max="CHIP_MAX_OPERATOR_INDEX"
           step="1"
-          :value="operatorIndices[1]"
-          @change="updateOperator(1, $event.target as HTMLInputElement)"
+          :value="settings.modulatorIndex ?? DEFAULT_CHIP_SETTINGS.modulatorIndex"
+          @change="updateOperator('modulatorIndex', $event.target as HTMLInputElement)"
         />
       </label>
       <label :for="`${prefix}-modulation-depth`">

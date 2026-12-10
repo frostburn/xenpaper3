@@ -33,6 +33,10 @@ describe('saved Chip settings', () => {
   it.each([
     { duty: 0.3 },
     { triangleRise: 1.01 },
+    { carrierIndex: 0 },
+    { modulatorIndex: 128 },
+    { modulatorIndex: 1.5 },
+    { carrierIndex: '2' },
     { modulationRatio: '2:128' },
     { modulationDepth: '150%' },
     { noise93Seed: 0 },
@@ -58,6 +62,21 @@ describe('saved Chip settings', () => {
     const lane = project.instrumentLanes[0]! as PitchedInstrumentLane
     lane.instrument = { type: 'patch', patchPreset: 'default', oscillatorType: 'noise-127' }
     expect(() => parseDawProject(JSON.stringify(project))).toThrow('Invalid Xenpaper project file')
+  })
+
+  it('migrates saved operator pairs to independent indices without changing their multipliers', () => {
+    const { project, settings } = projectWithChip()
+    delete settings.carrierIndex
+    delete settings.modulatorIndex
+    Object.assign(settings, { modulationRatio: '8:12' })
+
+    const restored = parseDawProject(JSON.stringify(project))
+    expect(restored.instrumentLanes[0]).toMatchObject({
+      instrument: { chip: { carrierIndex: 8, modulatorIndex: 12 } },
+    })
+    const serialized = serializeDawProject(restored)
+    expect(serialized).not.toContain('modulationRatio')
+    expect(parseDawProject(serialized)).toEqual(restored)
   })
 
   it('opens the former Chip saw as a rising triangle and accepts older settings', () => {

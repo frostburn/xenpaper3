@@ -23,23 +23,17 @@ export const CHIP_PULSE_DUTIES = [0.125, 0.25, 0.5, 0.75] as const
 export const CHIP_TRIANGLE_RISES = [0, 0.25, 0.5, 0.75, 1] as const
 export const CHIP_PHASE_POSITIONS = 256
 export const CHIP_MAX_OPERATOR_INDEX = CHIP_PHASE_POSITIONS / 2 - 1
-export const DEFAULT_CHIP_PHASE_RATIO = '1:2'
+export const DEFAULT_CHIP_CARRIER_INDEX = 1
+export const DEFAULT_CHIP_MODULATOR_INDEX = 2
 export const DEFAULT_CHIP_PHASE_DEPTH = 0.125
 
-export function isChipOperatorIndex(value: number): boolean {
-  return Number.isInteger(value) && value >= 1 && value <= CHIP_MAX_OPERATOR_INDEX
-}
-
-export function parseChipPhaseRatio(
-  value: string,
-): [carrier: number, modulator: number] | undefined {
-  const match = /^([1-9]\d*):([1-9]\d*)$/.exec(value)
-  if (!match) return undefined
-  const carrier = Number(match[1])
-  const modulator = Number(match[2])
-  return isChipOperatorIndex(carrier) && isChipOperatorIndex(modulator)
-    ? [carrier, modulator]
-    : undefined
+export function isChipOperatorIndex(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= CHIP_MAX_OPERATOR_INDEX
+  )
 }
 
 export function quantizeChipTriangleRise(rise: number): number {
@@ -57,7 +51,8 @@ export const CHIP_SINE = Float64Array.from(
 )
 
 interface ChipPhaseModulationOptions {
-  modulationRatio?: string
+  carrierIndex?: number
+  modulatorIndex?: number
   modulationDepth?: number
 }
 
@@ -100,7 +95,8 @@ export function chipWaveform(
   duty = 0.25,
   seed?: number,
   {
-    modulationRatio = DEFAULT_CHIP_PHASE_RATIO,
+    carrierIndex = DEFAULT_CHIP_CARRIER_INDEX,
+    modulatorIndex = DEFAULT_CHIP_MODULATOR_INDEX,
     modulationDepth = DEFAULT_CHIP_PHASE_DEPTH,
   }: ChipPhaseModulationOptions = {},
 ): Float64Array {
@@ -119,22 +115,22 @@ export function chipWaveform(
         (_, index) => (2 * (index < 16 ? 15 - index : index - 16)) / 15 - 1,
       )
     case 'phase-modulation': {
-      const indices = parseChipPhaseRatio(modulationRatio)
-      if (!indices) {
-        throw new RangeError(`Unknown Chip phase modulation ratio: ${modulationRatio}`)
+      if (!isChipOperatorIndex(carrierIndex) || !isChipOperatorIndex(modulatorIndex)) {
+        throw new RangeError(
+          `Chip operator indices must be integers from 1 to ${CHIP_MAX_OPERATOR_INDEX}`,
+        )
       }
       if (!Number.isFinite(modulationDepth)) {
         throw new RangeError('Chip modulationDepth must be finite')
       }
-      const [carrier, modulator] = indices
       const phaseMask = CHIP_SINE.length - 1
       // Two sine operators address a fixed-point lookup table, with phase modulation
       // added to the carrier's address. The table covers one period of the shared clock.
       return Float64Array.from({ length: CHIP_PHASE_POSITIONS }, (_, index) => {
         const phase = index * (CHIP_SINE.length / CHIP_PHASE_POSITIONS)
-        const modulation = CHIP_SINE[(phase * modulator) & phaseMask]!
+        const modulation = CHIP_SINE[(phase * modulatorIndex) & phaseMask]!
         const phaseOffset = Math.round(((modulation * modulationDepth) % 1) * CHIP_SINE.length)
-        return CHIP_SINE[(phase * carrier + phaseOffset) & phaseMask]!
+        return CHIP_SINE[(phase * carrierIndex + phaseOffset) & phaseMask]!
       })
     }
     case 'noise-93':
@@ -223,7 +219,8 @@ export function getChipPeriodicWave(
   {
     triangleRise = 0.5,
     seed,
-    modulationRatio = DEFAULT_CHIP_PHASE_RATIO,
+    carrierIndex = DEFAULT_CHIP_CARRIER_INDEX,
+    modulatorIndex = DEFAULT_CHIP_MODULATOR_INDEX,
     modulationDepth = DEFAULT_CHIP_PHASE_DEPTH,
   }: ChipPhaseModulationOptions & { triangleRise?: number; seed?: number } = {},
 ): PeriodicWave {
@@ -236,7 +233,7 @@ export function getChipPeriodicWave(
   const rise = type === 'triangle' ? quantizeChipTriangleRise(triangleRise) : 0.5
   const shape =
     type === 'phase-modulation'
-      ? `${modulationRatio}:${modulationDepth}`
+      ? `${carrierIndex}:${modulatorIndex}:${modulationDepth}`
       : type === 'pulse'
         ? duty
         : rise
@@ -244,7 +241,7 @@ export function getChipPeriodicWave(
   const existing = cache.get(key)
   if (existing) return existing
   const { real, imag } = chipFourierCoefficients(
-    chipWaveform(type, duty, noiseSeed, { modulationRatio, modulationDepth }),
+    chipWaveform(type, duty, noiseSeed, { carrierIndex, modulatorIndex, modulationDepth }),
     2048,
     1 - rise,
   )

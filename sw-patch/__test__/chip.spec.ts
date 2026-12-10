@@ -8,7 +8,6 @@ import {
   chipTimerFrequency,
   chipWaveform,
   getChipPeriodicWave,
-  parseChipPhaseRatio,
   quantizeChipTriangleRise,
 } from '../chip'
 
@@ -20,17 +19,22 @@ describe('chip phase waveforms', () => {
   })
 
   it('allows independent integer operator indices and preserves their literal multipliers', () => {
-    expect(parseChipPhaseRatio('2:4')).toEqual([2, 4])
-    expect(parseChipPhaseRatio('127:8')).toEqual([127, 8])
-    expect(parseChipPhaseRatio('128:1')).toBeUndefined()
-    expect(parseChipPhaseRatio('1:0')).toBeUndefined()
+    const render = (carrierIndex: number, modulatorIndex: number) =>
+      chipWaveform('phase-modulation', undefined, undefined, { carrierIndex, modulatorIndex })
+    const doubled = render(2, 4)
+    const original = render(1, 2)
+    expect(doubled).not.toEqual(original)
+    expect(doubled).toEqual(original.map((_, phase) => original[(phase * 2) % original.length]!))
+    expect(render(127, 8)).toHaveLength(256)
+    expect(() => render(128, 1)).toThrow('indices')
+    expect(() => render(1, 0)).toThrow('indices')
   })
 
   it('adds sidebands around the carrier as phase depth increases', () => {
     const render = (modulationDepth: number) =>
       chipFourierCoefficients(
         chipWaveform('phase-modulation', undefined, undefined, {
-          modulationRatio: '1:3',
+          modulatorIndex: 3,
           modulationDepth,
         }),
         10,

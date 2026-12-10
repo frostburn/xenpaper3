@@ -92,8 +92,8 @@ polyphonic mixes and lane gains can still require ordinary mixing adjustments.
 `ChipOscillatorNode(type = 'pulse', frequency = 440Hz, detune = 0c)` exposes
 `frequency`, `detune`, `start()` and `stop()`.
 Types are `pulse`, `triangle`, `phase-modulation`, `noise-93`, `noise-127`, and
-`cycling-noise`. `carrierIndex = 1` and `modulatorIndex = 2` set the phase
-modulation operators. `modulationRatio = '1:2'` also supplies both indices.
+`cycling-noise`. Set the phase modulation operators independently with
+`carrierIndex` and `modulatorIndex`, which default to 1 and 2, respectively.
 Pulse, triangle, and phase modulation share a free-running oscillator worklet.
 It oversamples fourfold and filters before decimating. `duty`, `triangleRise`, and
 `modulationDepth` are audio-rate parameters with defaults 25%, 50%, and 12.5%.

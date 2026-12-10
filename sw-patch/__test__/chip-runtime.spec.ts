@@ -158,7 +158,12 @@ describe('bundled Chip patch', () => {
   it.each([-1.25, 1.25])('bounds the parameter offset by its signed sustain %s', (sustain) => {
     const { context, worklets, gains } = audio()
     const patch = createPatch(CHIP_PATCH, context, {
-      config: { outputFilter: false, oscillatorType: 'phase-modulation', modulationRatio: '8:12' },
+      config: {
+        outputFilter: false,
+        oscillatorType: 'phase-modulation',
+        carrierIndex: 8,
+        modulatorIndex: 12,
+      },
     }) as PlayableSynthPatch
     const shape = new Node()
     const pasr = { attack: 0.01, sustain, release: 0.05 }
@@ -223,7 +228,7 @@ describe('bundled Chip patch', () => {
     ["ChipOscillatorNode(type = 'sawtooth')", 'type'],
     ['ChipOscillatorNode(duty = 1.3)', 'duty'],
     ["ChipOscillatorNode(type = 'triangle', triangleRise = -1)", 'triangleRise'],
-    ["ChipOscillatorNode(type = 'phase-modulation', modulationRatio = '2:128')", 'ratio'],
+    ["ChipOscillatorNode(type = 'phase-modulation', modulatorIndex = 128)", 'indices'],
     ["ChipOscillatorNode(type = 'phase-modulation', carrierIndex = 0)", 'indices'],
     [
       "ChipOscillatorNode(type = 'phase-modulation', modulationDepth = 'invalid')",

@@ -15,11 +15,11 @@ export {
   CHIP_PULSE_DUTIES,
   CHIP_TRIANGLE_RISES,
   DEFAULT_CHIP_PHASE_DEPTH,
-  DEFAULT_CHIP_PHASE_RATIO,
+  DEFAULT_CHIP_CARRIER_INDEX,
+  DEFAULT_CHIP_MODULATOR_INDEX,
   chipTimerFrequency,
   isChipNoiseType,
   isChipOperatorIndex,
-  parseChipPhaseRatio,
   quantizeChipTriangleRise,
 } from './chip.js'
 export type { ChipOscillatorType } from './chip.js'

@@ -4,11 +4,11 @@ import { createAperiodicTimbres, createPeriodicTimbres } from './timbre.js'
 import {
   CHIP_OSCILLATOR_TYPES,
   CHIP_MAX_OPERATOR_INDEX,
-  DEFAULT_CHIP_PHASE_RATIO,
+  DEFAULT_CHIP_CARRIER_INDEX,
+  DEFAULT_CHIP_MODULATOR_INDEX,
   getChipPeriodicWave,
   isChipNoiseType,
   isChipOperatorIndex,
-  parseChipPhaseRatio,
   type ChipOscillatorType,
 } from './chip.js'
 import { MULTI_MATH_FUNCTIONS, UNARY_MATH_FUNCTIONS, WORKLET_SOURCE } from './worklets/source.js'
@@ -859,13 +859,8 @@ export class PatchRuntime {
       ) {
         throw new RangeError('ChipOscillatorNode modulationDepth must be finite')
       }
-      const ratio = String(options.modulationRatio ?? DEFAULT_CHIP_PHASE_RATIO)
-      const indices = parseChipPhaseRatio(ratio)
-      if (type === 'phase-modulation' && !indices) {
-        throw new RangeError(`Unknown Chip phase modulation ratio: ${ratio}`)
-      }
-      const carrier = Number(options.carrierIndex ?? indices?.[0] ?? 1)
-      const modulator = Number(options.modulatorIndex ?? indices?.[1] ?? 2)
+      const carrier = Number(options.carrierIndex ?? DEFAULT_CHIP_CARRIER_INDEX)
+      const modulator = Number(options.modulatorIndex ?? DEFAULT_CHIP_MODULATOR_INDEX)
       if (
         type === 'phase-modulation' &&
         (!isChipOperatorIndex(carrier) || !isChipOperatorIndex(modulator))

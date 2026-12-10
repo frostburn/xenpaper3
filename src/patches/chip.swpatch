@@ -1,5 +1,6 @@
 config oscillatorType: string = 'pulse'
-config modulationRatio: string = '1:2'
+config carrierIndex: number = 1
+config modulatorIndex: number = 2
 config noise93Seed: number = 1
 config noise127Seed: number = 127
 config cyclingNoiseSeed: number = 1
@@ -34,7 +35,8 @@ fn on(
     osc = ChipOscillatorNode(
         type = oscillatorType,
         seed = seed,
-        modulationRatio = modulationRatio,
+        carrierIndex = carrierIndex,
+        modulatorIndex = modulatorIndex,
     )
     shapeParameter = null
     if oscillatorType == 'pulse':

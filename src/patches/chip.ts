@@ -3,8 +3,9 @@ import {
   CHIP_OSCILLATOR_TYPES,
   CHIP_PULSE_DUTIES,
   DEFAULT_CHIP_PHASE_DEPTH,
-  DEFAULT_CHIP_PHASE_RATIO,
-  parseChipPhaseRatio,
+  DEFAULT_CHIP_CARRIER_INDEX,
+  DEFAULT_CHIP_MODULATOR_INDEX,
+  isChipOperatorIndex,
   type ChipOscillatorType,
 } from '../../sw-patch'
 
@@ -47,7 +48,8 @@ export function chipPatchConfig(settings: ChipSettings) {
 export interface ChipSettings {
   duty: number
   triangleRise?: number
-  modulationRatio?: string
+  carrierIndex?: number
+  modulatorIndex?: number
   modulationDepth?: number
   noise93Seed?: number
   noise127Seed?: number
@@ -62,7 +64,8 @@ export interface ChipSettings {
 export const DEFAULT_CHIP_SETTINGS: Readonly<Required<ChipSettings>> = Object.freeze({
   duty: 0.25,
   triangleRise: 0.5,
-  modulationRatio: DEFAULT_CHIP_PHASE_RATIO,
+  carrierIndex: DEFAULT_CHIP_CARRIER_INDEX,
+  modulatorIndex: DEFAULT_CHIP_MODULATOR_INDEX,
   modulationDepth: DEFAULT_CHIP_PHASE_DEPTH,
   noise93Seed: CHIP_NOISE_SEEDS['noise-93'].defaultSeed,
   noise127Seed: CHIP_NOISE_SEEDS['noise-127'].defaultSeed,
@@ -86,9 +89,8 @@ export const isChipSettings = (value: unknown): value is ChipSettings => {
       (typeof settings.triangleRise === 'number' &&
         settings.triangleRise >= 0 &&
         settings.triangleRise <= 1)) &&
-    (settings.modulationRatio === undefined ||
-      (typeof settings.modulationRatio === 'string' &&
-        parseChipPhaseRatio(settings.modulationRatio) !== undefined)) &&
+    (settings.carrierIndex === undefined || isChipOperatorIndex(settings.carrierIndex)) &&
+    (settings.modulatorIndex === undefined || isChipOperatorIndex(settings.modulatorIndex)) &&
     (settings.modulationDepth === undefined ||
       (typeof settings.modulationDepth === 'number' &&
         Number.isFinite(settings.modulationDepth))) &&
