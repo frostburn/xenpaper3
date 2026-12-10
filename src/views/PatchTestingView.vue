@@ -62,7 +62,7 @@ function chipShapeSignal(type: OscillatorType) {
   const existing = chipShapeSignals.get(parameter)
   if (existing) return existing
   const source = new ConstantSourceNode(ctx, {
-    offset: chipSettings.value[parameter] ?? DEFAULT_CHIP_SETTINGS[parameter],
+    offset: chipSettings.value[parameter],
   })
   source.start()
   chipShapeSignals.set(parameter, source)
@@ -70,7 +70,7 @@ function chipShapeSignal(type: OscillatorType) {
 }
 watch(chipSettings, (settings) => {
   for (const [parameter, source] of chipShapeSignals) {
-    source.offset.value = settings[parameter] ?? DEFAULT_CHIP_SETTINGS[parameter]
+    source.offset.value = settings[parameter]
   }
 })
 const chipWaveform = ref<ChipOscillatorType>('pulse')

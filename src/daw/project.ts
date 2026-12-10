@@ -1,13 +1,7 @@
 import { Fraction } from 'xen-dev-utils'
 import { version } from '../../package.json'
+import { APERIODIC_TIMBRES, BASIC_OSCILLATOR_TYPES, PERIODIC_TIMBRES } from '../../sw-patch'
 import {
-  APERIODIC_TIMBRES,
-  BASIC_OSCILLATOR_TYPES,
-  PERIODIC_TIMBRES,
-  isChipOperatorIndex,
-} from '../../sw-patch'
-import {
-  DEFAULT_CHIP_SETTINGS,
   isChipOscillatorType,
   isChipSettings,
   type ChipOscillatorType,
@@ -209,8 +203,7 @@ export const parseDawProject = (source: string): DawProject => {
             ((lane.instrument.type === 'patch' &&
               isString(lane.instrument.patchPreset) &&
               (lane.instrument.patchPreset === 'chip'
-                ? isChipOscillatorType(lane.instrument.oscillatorType) ||
-                  lane.instrument.oscillatorType === 'sawtooth'
+                ? isChipOscillatorType(lane.instrument.oscillatorType)
                 : OSCILLATOR_TYPES.includes(lane.instrument.oscillatorType as OscillatorType)) &&
               (lane.instrument.chip === undefined || isChipSettings(lane.instrument.chip)) &&
               (lane.instrument.numberOfVoices === undefined ||
@@ -278,34 +271,7 @@ export const parseDawProject = (source: string): DawProject => {
   ) {
     throw new TypeError('Invalid Xenpaper project file')
   }
-  const parsed = { ...project, effectLanes } as unknown as DawProject
-  for (const lane of parsed.instrumentLanes) {
-    if (lane.kind !== 'instrument' || lane.instrument.type !== 'patch') continue
-    const instrument = lane.instrument
-    if (instrument.patchPreset !== 'chip') continue
-    // Older projects stored both operator indices in one field.
-    if (instrument.chip && 'modulationRatio' in instrument.chip) {
-      const { modulationRatio, ...chip } = instrument.chip
-      const match =
-        typeof modulationRatio === 'string' ? /^([1-9]\d*):([1-9]\d*)$/.exec(modulationRatio) : null
-      const carrierIndex = Number(match?.[1])
-      const modulatorIndex = Number(match?.[2])
-      if (!isChipOperatorIndex(carrierIndex) || !isChipOperatorIndex(modulatorIndex)) {
-        throw new TypeError('Invalid Xenpaper project file')
-      }
-      instrument.chip = {
-        ...chip,
-        carrierIndex: chip.carrierIndex ?? carrierIndex,
-        modulatorIndex: chip.modulatorIndex ?? modulatorIndex,
-      }
-    }
-    if (instrument.oscillatorType === 'sawtooth') {
-      // The former Chip saw was a rising ramp. Use the rising endpoint of the stepped triangle.
-      instrument.oscillatorType = 'triangle'
-      instrument.chip = { ...(instrument.chip ?? DEFAULT_CHIP_SETTINGS), triangleRise: 1 }
-    }
-  }
-  return parsed
+  return { ...project, effectLanes } as unknown as DawProject
 }
 
 export const serializeDawProject = (project: DawProject): string => {

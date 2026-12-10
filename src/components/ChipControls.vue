@@ -13,7 +13,6 @@ import {
 import {
   CHIP_NOISE_SEED_SETTINGS,
   CHIP_PULSE_DUTIES,
-  DEFAULT_CHIP_SETTINGS,
   isChipSettings,
   type ChipOscillatorType,
   type ChipSettings,
@@ -34,12 +33,7 @@ const errorCents = computed(() =>
   validReference.value ? valueToCents(timerFrequency.value / referenceFrequency.value) : 0,
 )
 const envelopeRates = [60, 64, 240]
-const triangleRise = computed(() =>
-  quantizeChipTriangleRise(settings.value.triangleRise ?? DEFAULT_CHIP_SETTINGS.triangleRise),
-)
-const modulationDepth = computed(
-  () => settings.value.modulationDepth ?? DEFAULT_CHIP_SETTINGS.modulationDepth,
-)
+const triangleRise = computed(() => quantizeChipTriangleRise(settings.value.triangleRise))
 const seedControl = computed(() => {
   const type = props.oscillatorType
   if (!isChipNoiseType(type)) return undefined
@@ -47,7 +41,7 @@ const seedControl = computed(() => {
   return {
     ...CHIP_NOISE_SEEDS[type],
     key,
-    value: settings.value[key] ?? DEFAULT_CHIP_SETTINGS[key],
+    value: settings.value[key],
   }
 })
 
@@ -59,7 +53,7 @@ function update<K extends keyof ChipSettings>(key: K, value: ChipSettings[K]) {
 function updateOperator(key: 'carrierIndex' | 'modulatorIndex', input: HTMLInputElement) {
   const value = input.valueAsNumber
   if (!isChipOperatorIndex(value)) {
-    input.value = String(settings.value[key] ?? DEFAULT_CHIP_SETTINGS[key])
+    input.value = String(settings.value[key])
     return
   }
   update(key, value)
@@ -101,7 +95,7 @@ function updateOperator(key: 'carrierIndex' | 'modulatorIndex', input: HTMLInput
           min="1"
           :max="CHIP_MAX_OPERATOR_INDEX"
           step="1"
-          :value="settings.carrierIndex ?? DEFAULT_CHIP_SETTINGS.carrierIndex"
+          :value="settings.carrierIndex"
           @change="updateOperator('carrierIndex', $event.target as HTMLInputElement)"
         />
       </label>
@@ -113,7 +107,7 @@ function updateOperator(key: 'carrierIndex' | 'modulatorIndex', input: HTMLInput
           min="1"
           :max="CHIP_MAX_OPERATOR_INDEX"
           step="1"
-          :value="settings.modulatorIndex ?? DEFAULT_CHIP_SETTINGS.modulatorIndex"
+          :value="settings.modulatorIndex"
           @change="updateOperator('modulatorIndex', $event.target as HTMLInputElement)"
         />
       </label>
@@ -125,11 +119,11 @@ function updateOperator(key: 'carrierIndex' | 'modulatorIndex', input: HTMLInput
           min="0"
           max="1.5"
           step="0.015625"
-          :value="modulationDepth"
+          :value="settings.modulationDepth"
           @input="update('modulationDepth', ($event.target as HTMLInputElement).valueAsNumber)"
         />
         <output :for="`${prefix}-modulation-depth`"
-          >{{ Math.round(modulationDepth * 1000) / 10 }}% of a cycle</output
+          >{{ Math.round(settings.modulationDepth * 1000) / 10 }}% of a cycle</output
         >
       </label>
     </template>

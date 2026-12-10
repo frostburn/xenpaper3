@@ -393,7 +393,7 @@ export class WebAudioPlaybackSession {
                   }
                 : lane.instrument.patchPreset === 'chip'
                   ? {
-                      ...chipPatchConfig({ ...DEFAULT_CHIP_SETTINGS, ...lane.instrument.chip }),
+                      ...chipPatchConfig(lane.instrument.chip ?? DEFAULT_CHIP_SETTINGS),
                       oscillatorType: lane.instrument.oscillatorType,
                     }
                   : {

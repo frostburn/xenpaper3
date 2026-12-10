@@ -48,8 +48,7 @@ cannot retain arbitrarily fast steps above Nyquist.
 - **Triangle:** the NES 32-position, 16-level sequence `15…0, 0…15`, with
   duplicated extrema at the default 50% rise. **Triangle rise** changes the
   fraction of the period spent ascending in 25% increments. The 0% and 100%
-  settings give falling and rising sawtooths. Older Chip sawtooth projects
-  load as triangles with 100% rise.
+  settings give falling and rising sawtooths.
 - **Phase modulation:** two sine operators use a 10-bit phase address and a
   signed 12-bit amplitude lookup. The modulator shifts the carrier's lookup
   phase by a signed number of carrier cycles. Both operators share a

@@ -47,13 +47,13 @@ export function chipPatchConfig(settings: ChipSettings) {
 
 export interface ChipSettings {
   duty: number
-  triangleRise?: number
-  carrierIndex?: number
-  modulatorIndex?: number
-  modulationDepth?: number
-  noise93Seed?: number
-  noise127Seed?: number
-  cyclingNoiseSeed?: number
+  triangleRise: number
+  carrierIndex: number
+  modulatorIndex: number
+  modulationDepth: number
+  noise93Seed: number
+  noise127Seed: number
+  cyclingNoiseSeed: number
   tuning: 'exact' | 'timer'
   clockRate: number
   envelopeRate: number
@@ -61,7 +61,7 @@ export interface ChipSettings {
   outputFilter: boolean
 }
 
-export const DEFAULT_CHIP_SETTINGS: Readonly<Required<ChipSettings>> = Object.freeze({
+export const DEFAULT_CHIP_SETTINGS: Readonly<ChipSettings> = Object.freeze({
   duty: 0.25,
   triangleRise: 0.5,
   carrierIndex: DEFAULT_CHIP_CARRIER_INDEX,
@@ -85,23 +85,18 @@ export const isChipSettings = (value: unknown): value is ChipSettings => {
   const settings = value as Record<string, unknown>
   return (
     CHIP_PULSE_DUTIES.includes(settings.duty as (typeof CHIP_PULSE_DUTIES)[number]) &&
-    (settings.triangleRise === undefined ||
-      (typeof settings.triangleRise === 'number' &&
-        settings.triangleRise >= 0 &&
-        settings.triangleRise <= 1)) &&
-    (settings.carrierIndex === undefined || isChipOperatorIndex(settings.carrierIndex)) &&
-    (settings.modulatorIndex === undefined || isChipOperatorIndex(settings.modulatorIndex)) &&
-    (settings.modulationDepth === undefined ||
-      (typeof settings.modulationDepth === 'number' &&
-        Number.isFinite(settings.modulationDepth))) &&
+    typeof settings.triangleRise === 'number' &&
+    settings.triangleRise >= 0 &&
+    settings.triangleRise <= 1 &&
+    isChipOperatorIndex(settings.carrierIndex) &&
+    isChipOperatorIndex(settings.modulatorIndex) &&
+    typeof settings.modulationDepth === 'number' &&
+    Number.isFinite(settings.modulationDepth) &&
     (Object.keys(CHIP_NOISE_SEED_SETTINGS) as (keyof typeof CHIP_NOISE_SEED_SETTINGS)[]).every(
       (type) => {
         const seed = settings[CHIP_NOISE_SEED_SETTINGS[type]]
         const { min, max } = CHIP_NOISE_SEEDS[type]
-        return (
-          seed === undefined ||
-          (typeof seed === 'number' && Number.isInteger(seed) && seed >= min && seed <= max)
-        )
+        return typeof seed === 'number' && Number.isInteger(seed) && seed >= min && seed <= max
       },
     ) &&
     (settings.tuning === 'exact' || settings.tuning === 'timer') &&

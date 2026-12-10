@@ -37,7 +37,7 @@ describe('saved Chip settings', () => {
     { modulatorIndex: 128 },
     { modulatorIndex: 1.5 },
     { carrierIndex: '2' },
-    { modulationRatio: '2:128' },
+    { carrierIndex: undefined },
     { modulationDepth: '150%' },
     { noise93Seed: 0 },
     { noise127Seed: 128 },
@@ -64,34 +64,13 @@ describe('saved Chip settings', () => {
     expect(() => parseDawProject(JSON.stringify(project))).toThrow('Invalid Xenpaper project file')
   })
 
-  it('migrates saved operator pairs to independent indices without changing their multipliers', () => {
-    const { project, settings } = projectWithChip()
-    delete settings.carrierIndex
-    delete settings.modulatorIndex
-    Object.assign(settings, { modulationRatio: '8:12' })
-
-    const restored = parseDawProject(JSON.stringify(project))
-    expect(restored.instrumentLanes[0]).toMatchObject({
-      instrument: { chip: { carrierIndex: 8, modulatorIndex: 12 } },
-    })
-    const serialized = serializeDawProject(restored)
-    expect(serialized).not.toContain('modulationRatio')
-    expect(parseDawProject(serialized)).toEqual(restored)
-  })
-
-  it('opens the former Chip saw as a rising triangle and accepts older settings', () => {
-    const { project, settings } = projectWithChip()
+  it('accepts sawtooth for ordinary patches and uses triangle rise for Chip', () => {
+    const { project } = projectWithChip()
     const lane = project.instrumentLanes[0]! as PitchedInstrumentLane
     if (lane.instrument.type !== 'patch') throw new Error('Expected patch')
     lane.instrument.oscillatorType = 'sawtooth'
-    delete settings.triangleRise
-    delete settings.noise93Seed
-    delete settings.noise127Seed
-    delete settings.cyclingNoiseSeed
-
-    const restored = parseDawProject(JSON.stringify(project)).instrumentLanes[0]
-    expect(restored).toMatchObject({
-      instrument: { oscillatorType: 'triangle', chip: { ...settings, triangleRise: 1 } },
-    })
+    expect(() => parseDawProject(JSON.stringify(project))).toThrow('Invalid Xenpaper project file')
+    lane.instrument = { type: 'patch', patchPreset: 'default', oscillatorType: 'sawtooth' }
+    expect(parseDawProject(serializeDawProject(project))).toEqual(project)
   })
 })
