@@ -769,6 +769,7 @@ export class PatchRuntime {
         velocity: Number(options.velocity ?? 1),
         rate: Number(options.rate ?? 240),
         curve: options.curve ?? 'linear',
+        ...(options.peakAtAttackEnd === true ? { peakAtAttackEnd: true } : {}),
       }
       for (const key of ['attack', 'decay', 'release'] as const) {
         if (!Number.isFinite(values[key]) || values[key] < 0) {

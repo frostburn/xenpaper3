@@ -126,6 +126,29 @@ describe('chip pitch worklet', () => {
 })
 
 describe('clocked chip envelope', () => {
+  it('reaches the pluck peak between ticks and decays while the gate is still open', () => {
+    const env = createProcessor(
+      'envelope',
+      { attack: 0.013, decay: 0.029, sustain: 0, rate: 100, peakAtAttackEnd: true },
+      1000,
+    )
+    const output = renderEnvelope(
+      env,
+      60,
+      undefined,
+      undefined,
+      Float32Array.from({ length: 60 }, (_, frame) => Number(frame >= 42)),
+    )
+    expect(output[0]).toBe(0)
+    expect(output[12]).toBeLessThan(1)
+    expect(output[13]).toBe(1)
+    expect(output[20]).toBeLessThan(output[13]!)
+    expect(output[30]).toBeLessThan(output[20]!)
+    expect(output[42]).toBe(0)
+    expect(output[59]).toBe(0)
+    expect(Math.max(...output)).toBe(1)
+  })
+
   it('updates 16-level gain only at its own clock ticks', () => {
     const sampleRate = 48000
     const rate = 240

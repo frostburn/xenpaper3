@@ -120,17 +120,16 @@ in the lane source to set a new value or ramp between values, for example:
 ; @modulationDepth(50%)
 ```
 
-Use `@pasr(attack, sustain, release)` to add a per-note envelope to the active
-shape. Attack takes the offset from zero to the finite signed sustain level.
-The envelope holds that level and releases from its current
-offset back to zero at note-off. Chip's envelope clock provides linear steps
-within that range. Duty and rise snap the summed signal to their supported
-positions. Use `0%` sustain to disable an inherited envelope.
+Use `@pluck(attack, peak, decay)` to add a per-note offset to the active shape.
+The offset moves from zero to the finite signed peak and immediately begins
+decaying back to zero. Attack and decay advance independently of note-off and
+use Chip's stepped envelope. Duty and rise snap the summed signal to their
+supported positions. Use a `0%` peak to disable an inherited pluck.
 For example, on a phase-modulated lane:
 
 ```xenpaper
 @modulationDepth(12.5%)
-@pasr(5ms, -12.5%, 100ms)
+@pluck(5ms, -12.5%, 100ms)
 ```
 
 `ChipPitchNode(mode = 'exact', clockRate = 111860.8125)` accepts a pitch signal

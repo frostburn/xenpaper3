@@ -155,7 +155,10 @@ describe('bundled Chip patch', () => {
     }
   })
 
-  it.each([-1.25, 1.25])('bounds the parameter offset by its signed sustain %s', (sustain) => {
+  it.each([
+    [-1.25, 0.05],
+    [1.25, 0.5],
+  ])('adds a one-shot parameter offset with peak %s and decay %s', (peak, decay) => {
     const { context, worklets, gains } = audio()
     const patch = createPatch(CHIP_PATCH, context, {
       config: {
@@ -166,7 +169,7 @@ describe('bundled Chip patch', () => {
       },
     }) as PlayableSynthPatch
     const shape = new Node()
-    const pasr = { attack: 0.01, sustain, release: 0.05 }
+    const pluck = { attack: 0.01, peak, decay }
     const off = patch.on(
       new Node() as unknown as AudioNode,
       1,
@@ -177,32 +180,46 @@ describe('bundled Chip patch', () => {
       0.5,
       0.1,
       shape,
-      pasr,
+      pluck,
     )
     const oscillator = worklets.find((node) => node.name === 'sw-patch-chip-oscillator')!
     expect(oscillator.options.processorOptions).toMatchObject({ carrier: 8, modulator: 12 })
     const depth = oscillator.parameters.get('modulationDepth')
     const envelopes = worklets.filter((node) => node.name === 'sw-patch-chip-envelope')
     expect(envelopes).toHaveLength(2)
-    const parameterEnvelope = envelopes[0]!
-    expect(parameterEnvelope.options.processorOptions).toEqual({
+    const [pluckEnvelope, volumeEnvelope] = envelopes
+    expect(pluckEnvelope!.options.processorOptions).toEqual({
       attack: 0.01,
-      decay: 0,
-      sustain: 1,
-      release: 0.05,
+      decay,
+      sustain: 0,
+      release: 0,
       velocity: 1,
       rate: 240,
       curve: 'linear',
+      peakAtAttackEnd: true,
     })
-    expect(gains[0]?.gain.value).toBe(sustain)
+    expect(gains[0]?.gain.value).toBe(peak)
     expect(shape.connect).toHaveBeenCalledWith(depth)
-    expect(parameterEnvelope.connect).toHaveBeenCalledWith(gains[0])
+    expect(pluckEnvelope!.connect).toHaveBeenCalledWith(gains[0])
     expect(gains[0]?.connect).toHaveBeenCalledWith(depth)
-    const cutoff = Number(off(2))
-    for (const envelope of envelopes) {
-      expect(envelope.parameters.get('gate')?.setValueAtTime).toHaveBeenCalledWith(0, 2)
-      expect(envelope.parameters.get('stopped')?.setValueAtTime).toHaveBeenCalledWith(1, cutoff)
-    }
+    const noteEnd = 1.02
+    const cutoff = Number(off(noteEnd))
+    const pluckStop = pluckEnvelope!.parameters.get('stopped')?.setValueAtTime
+    const pluckEnd = 1 + pluck.attack + decay
+    expect(pluckStop?.mock.calls).toEqual(
+      pluckEnd > cutoff
+        ? [
+            [1, pluckEnd],
+            [1, cutoff],
+          ]
+        : [[1, pluckEnd]],
+    )
+    expect(pluckEnvelope!.parameters.get('gate')?.setValueAtTime).not.toHaveBeenCalled()
+    expect(volumeEnvelope!.parameters.get('gate')?.setValueAtTime).toHaveBeenCalledWith(0, noteEnd)
+    expect(volumeEnvelope!.parameters.get('stopped')?.setValueAtTime).toHaveBeenCalledWith(
+      1,
+      cutoff,
+    )
     patch.dispose()
   })
 

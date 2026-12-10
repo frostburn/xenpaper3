@@ -12,7 +12,7 @@ import {
   compileSourceInitialization,
   compileLaneScore,
   type EnvelopeSettings,
-  type ParameterEnvelopeSettings,
+  type ParameterPluckSettings,
   type LaneScore,
   type ScheduledLaneNote,
   type SourceRange,
@@ -57,7 +57,7 @@ export interface PlaybackNote {
   readonly duration: number
   readonly velocity: number
   readonly envelope: EnvelopeSettings
-  readonly parameterEnvelope?: ParameterEnvelopeSettings
+  readonly parameterPluck?: ParameterPluckSettings
   readonly pitch: PitchAutomationPlan
   readonly sample?: string
   readonly clipId?: string
@@ -232,8 +232,8 @@ export const createPlaybackPlan = (
           duration: end - when,
           velocity: note.velocity,
           envelope: Object.freeze({ ...note.envelope }),
-          ...(note.parameterEnvelope
-            ? { parameterEnvelope: Object.freeze({ ...note.parameterEnvelope }) }
+          ...(note.parameterPluck
+            ? { parameterPluck: Object.freeze({ ...note.parameterPluck }) }
             : {}),
           pitch: compilePitchAutomation(note, tempoMap, window.startBeat, window.endBeat),
           sample: note.sample,

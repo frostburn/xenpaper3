@@ -426,7 +426,7 @@ export class WebAudioPlaybackSession {
                 decay,
                 sustain,
                 release,
-                ...(chipShape ? [chipShape, note.parameterEnvelope] : []),
+                ...(chipShape ? [chipShape, note.parameterPluck] : []),
               )
             } catch (error) {
               pitch.stop(time)

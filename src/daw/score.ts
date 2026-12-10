@@ -35,7 +35,11 @@ export interface EnvelopeSettings {
   readonly release: number
 }
 
-export type ParameterEnvelopeSettings = Pick<EnvelopeSettings, 'attack' | 'sustain' | 'release'>
+export interface ParameterPluckSettings {
+  readonly attack: number
+  readonly peak: number
+  readonly decay: number
+}
 
 export interface EffectSettings {
   readonly delayTime: number
@@ -73,7 +77,7 @@ export interface ScheduledLaneNote {
   readonly sample?: string
   readonly velocity: number
   readonly envelope: EnvelopeSettings
-  readonly parameterEnvelope?: ParameterEnvelopeSettings
+  readonly parameterPluck?: ParameterPluckSettings
   readonly glissando?: readonly PitchGlideSegment[]
   /** Clip-source spans which contributed to this sounding event. */
   readonly sourceRanges: readonly SourceRange[]
@@ -159,7 +163,7 @@ const DEFAULT_ENVELOPE: EnvelopeSettings = Object.freeze({
 })
 
 const ENVELOPE_PARAMETERS = ['attack', 'decay', 'sustain', 'release'] as const
-const PARAMETER_ENVELOPE_PARAMETERS = ['attack', 'sustain', 'release'] as const
+const PLUCK_PARAMETERS = ['attack', 'peak', 'decay'] as const
 
 const envelopeDiagnostic = (message: string, locations: Diagnostic['locations']): Diagnostic => ({
   code: 'XP_DIRECTIVE_EXTENSION',
@@ -168,12 +172,12 @@ const envelopeDiagnostic = (message: string, locations: Diagnostic['locations'])
   locations,
 })
 
-const evaluateEnvelope = (
-  values: readonly { name: (typeof ENVELOPE_PARAMETERS)[number]; expression: Expression }[],
+const evaluateEnvelope = <Parameter extends string>(
+  values: readonly { name: Parameter; expression: Expression }[],
   context: PitchContext,
-  previousState: unknown,
+  previousState: Readonly<Record<Parameter, number>>,
 ) => {
-  const envelope = { ...(previousState as EnvelopeSettings) }
+  const envelope: Record<Parameter, number> = { ...previousState }
   const diagnostics: Diagnostic[] = []
   for (const { name, expression } of values) {
     const result = evaluateExpression(expression, context)
@@ -186,12 +190,12 @@ const evaluateEnvelope = (
       continue
     }
     const dimensions = result.value.value.dimensions
-    const validDimension =
-      name === 'sustain' ? dimensions.isDimensionless : dimensions.equals({ seconds: 1 })
+    const level = name === 'sustain' || name === 'peak'
+    const validDimension = level ? dimensions.isDimensionless : dimensions.equals({ seconds: 1 })
     if (!validDimension) {
       diagnostics.push(
         envelopeDiagnostic(
-          `Envelope parameter ${name} must be ${name === 'sustain' ? 'dimensionless' : 'a time value'}.`,
+          `Envelope parameter ${name} must be ${level ? 'dimensionless' : 'a time value'}.`,
           [expression.location],
         ),
       )
@@ -219,7 +223,7 @@ const envelopeExtension: DirectiveExtension = {
         expression: argument.value,
       })
     }
-    return evaluateEnvelope(values, context, previousState)
+    return evaluateEnvelope(values, context, previousState as EnvelopeSettings)
   },
 }
 
@@ -240,35 +244,32 @@ const adsrExtension: DirectiveExtension = {
         expression,
       })),
       context,
-      previousState,
+      previousState as EnvelopeSettings,
     )
   },
 }
 
-const parameterAsrExtension: DirectiveExtension = {
-  name: 'pasr',
-  stateKey: 'pasr',
+const pluckExtension: DirectiveExtension = {
+  name: 'pluck',
+  stateKey: 'pluck',
   apply(directive, context) {
     const args = directive.arguments
     if (args.length !== 3 || args.some((arg) => arg.type === 'NamedArgument')) {
-      throw new Error(
-        '@pasr takes three positional arguments: attack, signed sustain, and release.',
-      )
+      throw new Error('@pluck takes three positional arguments: attack, signed peak, and decay.')
     }
     const { state, diagnostics } = evaluateEnvelope(
       args.map((expression, index) => ({
-        name: PARAMETER_ENVELOPE_PARAMETERS[index]!,
+        name: PLUCK_PARAMETERS[index]!,
         expression: expression as Expression,
       })),
       context,
-      DEFAULT_ENVELOPE,
+      { attack: 0, peak: 0, decay: 0 },
     )
-    const { attack, sustain, release } = state
-    if ([attack, release].some((time) => !Number.isFinite(time) || time < 0)) {
-      throw new Error('@pasr times must be finite and non-negative.')
+    if ([state.attack, state.decay].some((time) => !Number.isFinite(time) || time < 0)) {
+      throw new Error('@pluck times must be finite and non-negative.')
     }
-    if (!Number.isFinite(sustain)) throw new Error('@pasr sustain must be finite.')
-    return { state: Object.freeze({ attack, sustain, release }), diagnostics }
+    if (!Number.isFinite(state.peak)) throw new Error('@pluck peak must be finite.')
+    return { state, diagnostics }
   },
 }
 
@@ -322,7 +323,7 @@ const chipShapeExtensions: DirectiveExtension[] = CHIP_SHAPE_PARAMETERS.map((nam
 export const ENVELOPE_EXTENSIONS = [
   envelopeExtension,
   adsrExtension,
-  parameterAsrExtension,
+  pluckExtension,
   spreadExtension,
   ...chipShapeExtensions,
 ]
@@ -541,8 +542,8 @@ export const realizeScoreNotes = (
       sample: samples.length ? event.label : undefined,
       velocity: event.dynamic.valueOf(),
       envelope: (event.directiveState.patch as EnvelopeSettings | undefined) ?? DEFAULT_ENVELOPE,
-      ...(event.directiveState.pasr
-        ? { parameterEnvelope: event.directiveState.pasr as ParameterEnvelopeSettings }
+      ...(event.directiveState.pluck
+        ? { parameterPluck: event.directiveState.pluck as ParameterPluckSettings }
         : {}),
       sourceRanges: eventSourceRanges(event),
       glissando:

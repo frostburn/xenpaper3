@@ -155,7 +155,7 @@ waveforms at arbitrary pitches. `ChipPitchNode(mode = 'exact')` optionally maps
 detune onto an independent virtual timer grid, and `ChipEnvelopeNode()` provides
 a clocked 16-level ADSR. The bundled **Chip** instrument is available in the DAW
 and `/patch-testing`, with 31-EDO and just-intonation audition examples. See
-[Chip synthesis](CHIP.md) for node options, signal construction, and `@pasr`
+[Chip synthesis](CHIP.md) for node options, signal construction, and `@pluck`
 shape envelopes.
 
 Comparisons involving an audio signal (`<`, `>`, `<=`, `>=`, `==`, and `!=`)

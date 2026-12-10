@@ -140,6 +140,7 @@ class SwPatchChipEnvelopeProcessor extends SwPatchScheduledSourceProcessor {
     this.velocity = processorOptions.velocity ?? 1
     this.rate = processorOptions.rate ?? 240
     this.curve = processorOptions.curve ?? 'linear'
+    this.peakAtAttackEnd = processorOptions.peakAtAttackEnd ?? false
     this.frame = 0
     this.lastTick = -1
     this.gate = false
@@ -189,7 +190,14 @@ class SwPatchChipEnvelopeProcessor extends SwPatchScheduledSourceProcessor {
     }
     this.gate = gate
     const tick = Math.floor(this.frame * this.rate / sampleRate + 1e-10)
-    if (tick !== this.lastTick) {
+    const attackEnd = this.stageStart + this.attack * sampleRate
+    if (this.peakAtAttackEnd && this.stage === 'attack' && this.frame >= attackEnd) {
+      // A pluck can be shorter than a clock tick. Render its peak at the attack boundary.
+      this.stage = 'decay'
+      this.stageStart = attackEnd
+      this.lastTick = tick
+      this.level = 15
+    } else if (tick !== this.lastTick) {
       this.lastTick = tick
       this.level = Math.round(chipClamp(0, 1, this.envelopeAt(this.frame)) * 15)
     }
