@@ -35,9 +35,7 @@ export interface EnvelopeSettings {
   readonly release: number
 }
 
-export interface ParameterEnvelopeSettings extends EnvelopeSettings {
-  readonly amount: number
-}
+export type ParameterEnvelopeSettings = Pick<EnvelopeSettings, 'attack' | 'sustain' | 'release'>
 
 export interface EffectSettings {
   readonly delayTime: number
@@ -161,6 +159,7 @@ const DEFAULT_ENVELOPE: EnvelopeSettings = Object.freeze({
 })
 
 const ENVELOPE_PARAMETERS = ['attack', 'decay', 'sustain', 'release'] as const
+const PARAMETER_ENVELOPE_PARAMETERS = ['attack', 'sustain', 'release'] as const
 
 const envelopeDiagnostic = (message: string, locations: Diagnostic['locations']): Diagnostic => ({
   code: 'XP_DIRECTIVE_EXTENSION',
@@ -246,49 +245,32 @@ const adsrExtension: DirectiveExtension = {
   },
 }
 
-const parameterAdsrExtension: DirectiveExtension = {
-  name: 'padsr',
-  stateKey: 'padsr',
+const parameterAsrExtension: DirectiveExtension = {
+  name: 'pasr',
+  stateKey: 'pasr',
   apply(directive, context) {
     const args = directive.arguments
-    if (args.length < 4 || args.length > 5 || args.some((arg) => arg.type === 'NamedArgument')) {
+    if (args.length !== 3 || args.some((arg) => arg.type === 'NamedArgument')) {
       throw new Error(
-        '@padsr takes attack, decay, sustain, release, and an optional signed amount.',
+        '@pasr takes three positional arguments: attack, signed sustain, and release.',
       )
     }
     const { state, diagnostics } = evaluateEnvelope(
-      args.slice(0, 4).map((expression, index) => ({
-        name: ENVELOPE_PARAMETERS[index]!,
+      args.map((expression, index) => ({
+        name: PARAMETER_ENVELOPE_PARAMETERS[index]!,
         expression: expression as Expression,
       })),
       context,
       DEFAULT_ENVELOPE,
     )
-    if (
-      [state.attack, state.decay, state.release].some((time) => !Number.isFinite(time) || time < 0)
-    ) {
-      throw new Error('@padsr times must be finite and non-negative.')
+    const { attack, sustain, release } = state
+    if ([attack, release].some((time) => !Number.isFinite(time) || time < 0)) {
+      throw new Error('@pasr times must be finite and non-negative.')
     }
-    if (!(state.sustain >= 0 && state.sustain <= 1)) {
-      throw new Error('@padsr sustain must be between 0% and 100%.')
+    if (!(sustain >= -1 && sustain <= 1)) {
+      throw new Error('@pasr sustain must be between -100% and 100%.')
     }
-    let amount = 1
-    const amountExpression = args[4]
-    if (amountExpression) {
-      const result = evaluateExpression(amountExpression as Expression, context)
-      diagnostics.push(...result.diagnostics)
-      if (
-        !('value' in result) ||
-        result.value.kind !== 'scalar' ||
-        !result.value.value.dimensions.isDimensionless
-      ) {
-        throw new Error('@padsr amount must be a dimensionless level.')
-      }
-      amount = Number(result.value.value)
-      if (!(amount >= -1 && amount <= 1))
-        throw new Error('@padsr amount must be between -100% and 100%.')
-    }
-    return { state: Object.freeze({ ...state, amount }), diagnostics }
+    return { state: Object.freeze({ attack, sustain, release }), diagnostics }
   },
 }
 
@@ -339,7 +321,7 @@ const chipShapeExtensions: DirectiveExtension[] = CHIP_SHAPE_PARAMETERS.map((nam
 export const ENVELOPE_EXTENSIONS = [
   envelopeExtension,
   adsrExtension,
-  parameterAdsrExtension,
+  parameterAsrExtension,
   spreadExtension,
   ...chipShapeExtensions,
 ]
@@ -558,8 +540,8 @@ export const realizeScoreNotes = (
       sample: samples.length ? event.label : undefined,
       velocity: event.dynamic.valueOf(),
       envelope: (event.directiveState.patch as EnvelopeSettings | undefined) ?? DEFAULT_ENVELOPE,
-      ...(event.directiveState.padsr
-        ? { parameterEnvelope: event.directiveState.padsr as ParameterEnvelopeSettings }
+      ...(event.directiveState.pasr
+        ? { parameterEnvelope: event.directiveState.pasr as ParameterEnvelopeSettings }
         : {}),
       sourceRanges: eventSourceRanges(event),
       glissando:

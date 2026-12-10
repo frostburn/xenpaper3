@@ -464,10 +464,8 @@ describe('Web Audio playback session', () => {
     }
     const parameterEnvelope = {
       attack: 0.01,
-      decay: 0.08,
-      sustain: 0.2,
+      sustain: -0.25,
       release: 0.12,
-      amount: -0.25,
     }
     const chipPlan: PlaybackPlan = {
       ...plan,

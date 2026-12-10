@@ -120,17 +120,17 @@ in the lane source to set a new value or ramp between values, for example:
 ; @modulationDepth(50%)
 ```
 
-Use `@padsr(attack, decay, sustain, release, amount)` to add a separate
-per-note envelope to the active shape. `amount` is a signed offset at the
-attack peak and defaults to `100%`. Sustain scales that offset, and note-off
-releases it back to zero. The result is bounded to 0–100% before duty or rise
-rounding. The parameter envelope uses Chip's envelope clock and linear levels.
-Use an amount of `0%` to disable an inherited envelope.
+Use `@pasr(attack, sustain, release)` to add a per-note envelope to the active
+shape. Attack takes the offset from zero to the signed sustain level
+(-100% to 100%). The envelope holds that level and releases from its current
+offset back to zero at note-off. Chip's envelope clock provides linear steps
+within that range. The sum of the baseline and offset is bounded to 0–100%
+before duty or rise rounding. Use `0%` sustain to disable an inherited envelope.
 For example, on a phase-modulated lane:
 
 ```xenpaper
 @modulationDepth(12.5%)
-@padsr(5ms, 90ms, 25%, 100ms, 37.5%)
+@pasr(5ms, -12.5%, 100ms)
 ```
 
 `ChipPitchNode(mode = 'exact', clockRate = 111860.8125)` accepts a pitch signal

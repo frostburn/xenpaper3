@@ -155,13 +155,13 @@ describe('bundled Chip patch', () => {
     }
   })
 
-  it('adds a signed parameter ADSR to the live baseline and releases both envelopes', () => {
+  it.each([-0.25, 0.25])('bounds the parameter offset by its signed sustain %s', (sustain) => {
     const { context, worklets, gains } = audio()
     const patch = createPatch(CHIP_PATCH, context, {
       config: { outputFilter: false, oscillatorType: 'phase-modulation', modulationRatio: '8:12' },
     }) as PlayableSynthPatch
     const shape = new Node()
-    const padsr = { attack: 0.01, decay: 0.02, sustain: 0.25, release: 0.05, amount: -0.25 }
+    const pasr = { attack: 0.01, sustain, release: 0.05 }
     const off = patch.on(
       new Node() as unknown as AudioNode,
       1,
@@ -172,7 +172,7 @@ describe('bundled Chip patch', () => {
       0.5,
       0.1,
       shape,
-      padsr,
+      pasr,
     )
     const oscillator = worklets.find((node) => node.name === 'sw-patch-chip-oscillator')!
     expect(oscillator.options.processorOptions).toMatchObject({ carrier: 8, modulator: 12 })
@@ -182,14 +182,14 @@ describe('bundled Chip patch', () => {
     const parameterEnvelope = envelopes[0]!
     expect(parameterEnvelope.options.processorOptions).toEqual({
       attack: 0.01,
-      decay: 0.02,
-      sustain: 0.25,
+      decay: 0,
+      sustain: 1,
       release: 0.05,
       velocity: 1,
       rate: 240,
       curve: 'linear',
     })
-    expect(gains[0]?.gain.value).toBe(-0.25)
+    expect(gains[0]?.gain.value).toBe(sustain)
     expect(shape.connect).toHaveBeenCalledWith(depth)
     expect(parameterEnvelope.connect).toHaveBeenCalledWith(gains[0])
     expect(gains[0]?.connect).toHaveBeenCalledWith(depth)

@@ -9,7 +9,7 @@ config envelopeRate: number = 240
 config volumeCurve: string = 'linear'
 config outputFilter: boolean = true
 
-type ParameterEnvelope = { attack: Duration, decay: Duration, sustain: Level, release: Duration, amount: Level }
+type ParameterEnvelope = { attack: Duration, sustain: Level, release: Duration }
 
 fn on(
     destination: AudioNode,
@@ -21,7 +21,7 @@ fn on(
     sustain: Level = 50%,
     release: Duration = 40ms,
     shape: AudioSignal<Level> = null,
-    padsr: ParameterEnvelope = null,
+    pasr: ParameterEnvelope = null,
 ):
     seed = null
     if oscillatorType == 'noise-93':
@@ -49,17 +49,17 @@ fn on(
         if shapeParameter and shape:
             shapeParameter.value = 0
             shape -> shapeParameter
-        if shapeParameter and padsr and padsr.amount:
+        if shapeParameter and pasr and pasr.sustain:
             parameterEnvelope = ChipEnvelopeNode(
-                attack = padsr.attack,
-                decay = padsr.decay,
-                sustain = padsr.sustain,
-                release = padsr.release,
+                attack = pasr.attack,
+                decay = 0ms,
+                sustain = 100%,
+                release = pasr.release,
                 rate = envelopeRate,
                 curve = 'linear',
             )
-            parameterAmount = GainNode(gain = padsr.amount)
-            parameterEnvelope -> parameterAmount -> shapeParameter
+            parameterOffset = GainNode(gain = pasr.sustain)
+            parameterEnvelope -> parameterOffset -> shapeParameter
             parameterEnvelope.start(start)
         envelope = ChipEnvelopeNode(
             attack = attack,
