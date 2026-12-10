@@ -17,21 +17,38 @@ export function compileSpreadAutomation(
   tempoMap: TempoMap,
   fromBeat: number,
 ): SpreadAutomationPlan {
-  const settings = (state: unknown) => (state as SpreadSettings | undefined) ?? DEFAULT_SPREAD
+  return compileLaneSignalAutomation(
+    initialization,
+    tempoMap,
+    fromBeat,
+    'spread',
+    DEFAULT_SPREAD.value,
+  )
+}
+
+export function compileLaneSignalAutomation(
+  initialization: SourceInitialization,
+  tempoMap: TempoMap,
+  fromBeat: number,
+  key: string,
+  defaultValue: number,
+): SpreadAutomationPlan {
+  const stateKey = key.toLowerCase()
+  const value = (state: unknown) => (state as SpreadSettings | undefined)?.value ?? defaultValue
   const events = [
-    { beat: 0, value: settings(initialization.context?.directiveState.spread).value },
+    { beat: 0, value: value(initialization.context?.directiveState[stateKey]) },
     ...(initialization.changes ?? []).map(({ start, context }) => ({
       beat: Number(start),
-      value: settings(context.directiveState.spread).value,
+      value: value(context.directiveState[stateKey]),
     })),
   ]
   const ramps = (initialization.directiveRamps ?? [])
-    .filter(({ stateKey }) => stateKey === 'spread')
+    .filter((ramp) => ramp.stateKey === stateKey)
     .sort((a, b) => a.start.compare(b.start))
   let end = -Infinity
   for (const ramp of ramps) {
     if (Number(ramp.start) < end)
-      throw new Error('Overlapping @ramp segments for @spread are not supported.')
+      throw new Error(`Overlapping @ramp segments for @${key} are not supported.`)
     end = Number(ramp.start.add(ramp.duration))
   }
   const preceding = events.filter(({ beat }) => beat <= fromBeat)
@@ -39,8 +56,8 @@ export function compileSpreadAutomation(
   const segments = ramps.map((ramp) => ({
     start: Number(ramp.start),
     duration: Number(ramp.duration),
-    from: settings(ramp.from).value,
-    to: settings(ramp.to).value,
+    from: value(ramp.from),
+    to: value(ramp.to),
     easing: ramp.curve,
   }))
   for (const segment of segments)
@@ -57,8 +74,8 @@ export function compileSpreadAutomation(
   })
 }
 
-/** Apply cent curves without the note pitch reference offset or steps inside curves. */
-export function applySpreadAutomation(
+/** Schedule a lane signal without a pitch reference offset or steps inside curves. */
+export function applyLaneSignalAutomation(
   target: AudioParamAutomationTarget,
   automation: SpreadAutomationPlan,
   contextStart: number,

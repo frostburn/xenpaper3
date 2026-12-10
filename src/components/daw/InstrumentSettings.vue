@@ -1,6 +1,15 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { githubRawUrl, parseDoughSampleMap } from '../../../sw-seq'
+import ChipControls from '../ChipControls.vue'
+import {
+  CHIP_OSCILLATOR_LABELS,
+  CHIP_OSCILLATOR_TYPES,
+  DEFAULT_CHIP_SETTINGS,
+  isChipOscillatorType,
+  type ChipOscillatorType,
+  type ChipSettings,
+} from '../../patches/chip'
 import {
   NOISE_COLORS,
   NOISE_INTERPOLATIONS,
@@ -17,10 +26,12 @@ const emit = defineEmits<{ 'update-instrument': [source: PitchedInstrumentLane['
 const sampleUrl = ref(props.lane.instrument.type === 'samples' ? props.lane.instrument.url : '')
 const sampleError = ref('')
 const loadingSamples = ref(false)
-type InstrumentMode = 'patch' | 'unison' | 'driven-noise' | 'samples'
+type InstrumentMode = 'patch' | 'unison' | 'driven-noise' | 'chip' | 'samples'
 const instrumentModeFor = (instrument: PitchedInstrumentLane['instrument']): InstrumentMode =>
   instrument.type === 'patch' &&
-  (instrument.patchPreset === 'driven-noise' || instrument.patchPreset === 'unison')
+  (instrument.patchPreset === 'driven-noise' ||
+    instrument.patchPreset === 'unison' ||
+    instrument.patchPreset === 'chip')
     ? instrument.patchPreset
     : instrument.type
 const instrumentMode = ref<InstrumentMode>(instrumentModeFor(props.lane.instrument))
@@ -33,7 +44,9 @@ const drivenNoiseInstrument = ref<PatchInstrumentSource>({
   type: 'patch',
   patchPreset: 'driven-noise',
   oscillatorType:
-    props.lane.instrument.type === 'patch' ? props.lane.instrument.oscillatorType : 'sawtooth',
+    props.lane.instrument.type === 'patch' && props.lane.instrument.patchPreset !== 'chip'
+      ? props.lane.instrument.oscillatorType
+      : 'sawtooth',
   color:
     props.lane.instrument.type === 'patch' && props.lane.instrument.patchPreset === 'driven-noise'
       ? (props.lane.instrument.color ?? 'white')
@@ -45,9 +58,24 @@ const drivenNoiseInstrument = ref<PatchInstrumentSource>({
 })
 const patchInstrument = ref<PatchInstrumentSource>(
   props.lane.instrument.type === 'patch' &&
-    !['driven-noise', 'unison'].includes(props.lane.instrument.patchPreset)
+    !['driven-noise', 'unison', 'chip'].includes(props.lane.instrument.patchPreset)
     ? { ...props.lane.instrument }
     : { type: 'patch', patchPreset: 'default', oscillatorType: 'sawtooth' },
+)
+const chipInstrument = ref<PatchInstrumentSource>(
+  props.lane.instrument.type === 'patch' && props.lane.instrument.patchPreset === 'chip'
+    ? { ...props.lane.instrument }
+    : {
+        type: 'patch',
+        patchPreset: 'chip',
+        oscillatorType: 'pulse',
+        chip: { ...DEFAULT_CHIP_SETTINGS },
+      },
+)
+const chipWaveform = computed(() =>
+  isChipOscillatorType(chipInstrument.value.oscillatorType)
+    ? chipInstrument.value.oscillatorType
+    : 'pulse',
 )
 
 watch(
@@ -64,6 +92,8 @@ watch(
         color: source.color ?? 'white',
         interpolation: source.interpolation ?? 'constant',
       }
+    } else if (source.patchPreset === 'chip') {
+      chipInstrument.value = { ...source }
     } else {
       patchInstrument.value = { ...source }
     }
@@ -75,6 +105,7 @@ const selectInstrumentMode = (mode: InstrumentMode) => {
   sampleError.value = ''
   if (mode === 'patch') emit('update-instrument', { ...patchInstrument.value })
   if (mode === 'unison') emit('update-instrument', { ...unisonInstrument.value })
+  if (mode === 'chip') emit('update-instrument', { ...chipInstrument.value })
   if (mode === 'driven-noise') {
     drivenNoiseInstrument.value.oscillatorType = patchInstrument.value.oscillatorType
     emit('update-instrument', { ...drivenNoiseInstrument.value })
@@ -101,6 +132,11 @@ const updateDrivenNoise = (updates: {
 }) => {
   drivenNoiseInstrument.value = { ...drivenNoiseInstrument.value, ...updates }
   emit('update-instrument', { ...drivenNoiseInstrument.value })
+}
+
+const updateChip = (updates: { oscillatorType?: ChipOscillatorType; chip?: ChipSettings }) => {
+  chipInstrument.value = { ...chipInstrument.value, ...updates }
+  emit('update-instrument', { ...chipInstrument.value })
 }
 
 const importSampleJson = (text: string, url = '') => {
@@ -177,6 +213,15 @@ const uploadSamples = async (event: Event) => {
     <label
       ><input
         type="radio"
+        value="chip"
+        :checked="instrumentMode === 'chip'"
+        @change="selectInstrumentMode('chip')"
+      />
+      Chip</label
+    >
+    <label
+      ><input
+        type="radio"
         value="samples"
         :checked="instrumentMode === 'samples'"
         @change="selectInstrumentMode('samples')"
@@ -236,6 +281,33 @@ const uploadSamples = async (event: Event) => {
         @change="updateVoices(($event.target as HTMLInputElement).valueAsNumber)"
       />
     </label>
+  </section>
+  <section
+    v-else-if="instrumentMode === 'chip'"
+    class="instrument-source"
+    aria-label="Chip instrument source"
+  >
+    <label
+      >Waveform
+      <select
+        aria-label="Chip waveform"
+        :value="chipWaveform"
+        @change="
+          updateChip({
+            oscillatorType: ($event.target as HTMLSelectElement).value as ChipOscillatorType,
+          })
+        "
+      >
+        <option v-for="type in CHIP_OSCILLATOR_TYPES" :key="type" :value="type">
+          {{ CHIP_OSCILLATOR_LABELS[type] }}
+        </option>
+      </select>
+    </label>
+    <ChipControls
+      :oscillator-type="chipWaveform"
+      :model-value="chipInstrument.chip ?? DEFAULT_CHIP_SETTINGS"
+      @update:model-value="updateChip({ chip: $event })"
+    />
   </section>
   <section
     v-else-if="instrumentMode === 'samples'"
@@ -341,6 +413,7 @@ const uploadSamples = async (event: Event) => {
 }
 .instrument-kind {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.75rem;
   border: 0;
   padding: 0;

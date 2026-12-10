@@ -2,6 +2,12 @@ import { Fraction } from 'xen-dev-utils'
 import { version } from '../../package.json'
 import { APERIODIC_TIMBRES, BASIC_OSCILLATOR_TYPES, PERIODIC_TIMBRES } from '../../sw-patch'
 import {
+  isChipOscillatorType,
+  isChipSettings,
+  type ChipOscillatorType,
+  type ChipSettings,
+} from '../patches/chip'
+import {
   parseDoughSampleMap,
   parseStrudelSampleMap,
   type DoughSampleMap,
@@ -84,11 +90,12 @@ export interface SampledInstrumentSource {
 export interface PatchInstrumentSource {
   type: 'patch'
   patchPreset: string
-  oscillatorType: OscillatorType
+  oscillatorType: OscillatorType | ChipOscillatorType
   /** Fixed number of voices in the bundled unison patch. */
   numberOfVoices?: number
   color?: NoiseColor
   interpolation?: NoiseInterpolation
+  chip?: ChipSettings
 }
 
 export type InstrumentSource = PatchInstrumentSource | SampledInstrumentSource
@@ -195,8 +202,10 @@ export const parseDawProject = (source: string): DawProject => {
           ? isRecord(lane.instrument) &&
             ((lane.instrument.type === 'patch' &&
               isString(lane.instrument.patchPreset) &&
-              isString(lane.instrument.oscillatorType) &&
-              OSCILLATOR_TYPES.includes(lane.instrument.oscillatorType as OscillatorType) &&
+              (lane.instrument.patchPreset === 'chip'
+                ? isChipOscillatorType(lane.instrument.oscillatorType)
+                : OSCILLATOR_TYPES.includes(lane.instrument.oscillatorType as OscillatorType)) &&
+              (lane.instrument.chip === undefined || isChipSettings(lane.instrument.chip)) &&
               (lane.instrument.numberOfVoices === undefined ||
                 (Number.isInteger(lane.instrument.numberOfVoices) &&
                   (lane.instrument.numberOfVoices as number) >= 1 &&
@@ -292,6 +301,7 @@ export const serializeDawProject = (project: DawProject): string => {
                   ...(lane.instrument.interpolation === undefined
                     ? {}
                     : { interpolation: lane.instrument.interpolation }),
+                  ...(lane.instrument.chip === undefined ? {} : { chip: lane.instrument.chip }),
                 }
               : {
                   type: 'samples',

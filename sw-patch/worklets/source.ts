@@ -1,3 +1,5 @@
+import { CHIP_WORKLET_SOURCE } from './chip-source.js'
+
 export const UNARY_MATH_FUNCTIONS = [
   'abs',
   'acos',
@@ -340,4 +342,5 @@ registerProcessor('sw-patch-soft-parabolic', SwPatchSoftParabolicProcessor)
 registerProcessor('sw-patch-noise', SwPatchNoiseProcessor)
 registerProcessor('sw-patch-driven-noise', SwPatchDrivenNoiseProcessor)
 registerProcessor('sw-patch-random', SwPatchRandomProcessor)
+${CHIP_WORKLET_SOURCE}
 `

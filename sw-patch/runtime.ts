@@ -1,6 +1,16 @@
 import { parse } from './parser.generated.js'
 import { AperiodicOscillator, UnisonOscillator } from 'aperiodic-oscillator'
 import { createAperiodicTimbres, createPeriodicTimbres } from './timbre.js'
+import {
+  CHIP_OSCILLATOR_TYPES,
+  CHIP_MAX_OPERATOR_INDEX,
+  DEFAULT_CHIP_CARRIER_INDEX,
+  DEFAULT_CHIP_MODULATOR_INDEX,
+  getChipPeriodicWave,
+  isChipNoiseType,
+  isChipOperatorIndex,
+  type ChipOscillatorType,
+} from './chip.js'
 import { MULTI_MATH_FUNCTIONS, UNARY_MATH_FUNCTIONS, WORKLET_SOURCE } from './worklets/source.js'
 import type {
   Argument,
@@ -604,8 +614,15 @@ export class PatchRuntime {
     return node
   }
 
-  private createMathWorklet(name: string, numberOfInputs = 1): AudioWorkletNode {
-    const node = new AudioWorkletNode(this.context, name, { numberOfInputs })
+  private createMathWorklet(
+    name: string,
+    numberOfInputs = 1,
+    processorOptions?: AudioWorkletNodeOptions['processorOptions'],
+  ): AudioWorkletNode {
+    const node = new AudioWorkletNode(this.context, name, {
+      numberOfInputs,
+      ...(processorOptions ? { processorOptions } : {}),
+    })
     this.registerCleanup(() => node.port.postMessage('stop'))
     return node
   }
@@ -638,6 +655,23 @@ export class PatchRuntime {
       this.root.set(`${kind}Node`, (...args: unknown[]) => this.makeNode(kind, args))
     }
     this.root.set('PeriodicWave', (...args: unknown[]) => this.makePeriodicWave(args))
+    this.root.set('ChipOscillatorNode', (options?: Record<string, unknown>) =>
+      this.createChipOscillator(options),
+    )
+    this.root.set('ChipPitchNode', (options?: Record<string, unknown>) => {
+      const mode = options?.mode ?? 'exact'
+      const clockRate = Number(options?.clockRate ?? 111860.8125)
+      if (mode !== 'exact' && mode !== 'timer') {
+        throw new RangeError(`Unknown chip tuning mode: ${String(mode)}`)
+      }
+      if (!Number.isFinite(clockRate) || clockRate <= 0) {
+        throw new RangeError('ChipPitchNode clockRate must be positive and finite')
+      }
+      return this.createMathWorklet('sw-patch-chip-pitch', 1, { mode, clockRate })
+    })
+    this.root.set('ChipEnvelopeNode', (...args: unknown[]) =>
+      this.createUtilitySource('sw-patch-chip-envelope', args),
+    )
     this.root.set('timbres', createPeriodicTimbres(this.context))
     this.root.set('aperiodicTimbres', createAperiodicTimbres(this.context))
     // These aperiodic-oscillator implementations may not be compatible with older Safari,
@@ -709,22 +743,70 @@ export class PatchRuntime {
     return result
   }
 
-  private createUtilitySource(name: string, args: unknown[] = []): AudioWorkletNode {
+  private createUtilitySource(
+    name: string,
+    args: unknown[] = [],
+    processorOptions?: Record<string, unknown>,
+  ): AudioWorkletNode {
     const options = (args[0] ?? {}) as Record<string, unknown>
     const nodeOptions: AudioWorkletNodeOptions = { numberOfInputs: 0 }
+    if (processorOptions) {
+      nodeOptions.outputChannelCount = [1]
+      nodeOptions.processorOptions = processorOptions
+    }
     if (name === 'sw-patch-driven-noise') {
       nodeOptions.processorOptions = {
         color: options.color ?? 'white',
         interpolation: options.interpolation ?? 'constant',
       }
     }
+    if (name === 'sw-patch-chip-envelope') {
+      const values = {
+        attack: Number(options.attack ?? 0),
+        decay: Number(options.decay ?? 0.12),
+        sustain: Number(options.sustain ?? 0.5),
+        release: Number(options.release ?? 0.04),
+        velocity: Number(options.velocity ?? 1),
+        rate: Number(options.rate ?? 240),
+        curve: options.curve ?? 'linear',
+        ...(options.peakAtAttackEnd === true ? { peakAtAttackEnd: true } : {}),
+      }
+      for (const key of ['attack', 'decay', 'release'] as const) {
+        if (!Number.isFinite(values[key]) || values[key] < 0) {
+          throw new RangeError(`ChipEnvelopeNode ${key} must be finite and nonnegative`)
+        }
+      }
+      if (!Number.isFinite(values.sustain) || values.sustain < 0 || values.sustain > 1) {
+        throw new RangeError('ChipEnvelopeNode sustain must be between 0 and 1')
+      }
+      if (!Number.isFinite(values.velocity) || values.velocity < 0) {
+        throw new RangeError('ChipEnvelopeNode velocity must be finite and nonnegative')
+      }
+      if (!Number.isFinite(values.rate) || values.rate < 1 || values.rate > 2000) {
+        throw new RangeError('ChipEnvelopeNode rate must be between 1 and 2000 Hz')
+      }
+      if (values.curve !== 'linear' && values.curve !== 'db') {
+        throw new RangeError(`Unknown chip volume curve: ${String(values.curve)}`)
+      }
+      nodeOptions.outputChannelCount = [1]
+      nodeOptions.processorOptions = values
+    }
     const node = new AudioWorkletNode(this.context, name, nodeOptions)
-    const frequency = node.parameters?.get('frequency')
-    const detune = node.parameters?.get('detune')
-    const bite = node.parameters?.get('bite')
-    if (frequency && options.frequency !== undefined) frequency.value = Number(options.frequency)
-    if (detune && options.detune !== undefined) detune.value = Number(options.detune)
-    if (bite && options.bite !== undefined) bite.value = Number(options.bite)
+    const descriptors: PropertyDescriptorMap = {}
+    for (const key of [
+      'frequency',
+      'detune',
+      'bite',
+      'gate',
+      'duty',
+      'triangleRise',
+      'modulationDepth',
+    ]) {
+      const parameter = node.parameters.get(key)
+      if (!parameter) continue
+      if (key !== 'gate' && options[key] !== undefined) parameter.value = Number(options[key])
+      descriptors[key] = { value: parameter }
+    }
     // The audio clock must own these transitions. Offline rendering can finish before
     // an AudioWorklet's MessagePort delivers even its first start or stop command.
     const startTime = node.parameters.get('startTime')!
@@ -744,9 +826,7 @@ export class PatchRuntime {
     Object.defineProperties(node, {
       start: { value: start },
       stop: { value: stop },
-      ...(frequency ? { frequency: { value: frequency } } : {}),
-      ...(detune ? { detune: { value: detune } } : {}),
-      ...(bite ? { bite: { value: bite } } : {}),
+      ...descriptors,
     })
     let cleanup = () => {}
     node.port.onmessage = ({ data }) => {
@@ -759,6 +839,64 @@ export class PatchRuntime {
       stop()
     })
     return node
+  }
+
+  private createChipOscillator(
+    options: Record<string, unknown> = {},
+  ): OscillatorNode | AudioWorkletNode {
+    const type = (options.type ?? 'pulse') as ChipOscillatorType
+    if (!CHIP_OSCILLATOR_TYPES.includes(type))
+      throw new RangeError(`Unknown chip oscillator type: ${String(type)}`)
+    if (!isChipNoiseType(type)) {
+      for (const key of ['duty', 'triangleRise']) {
+        if (options[key] === undefined) continue
+        const value = Number(options[key])
+        if (!(value >= 0 && value <= 1))
+          throw new RangeError(`ChipOscillatorNode ${key} must be between 0 and 1`)
+      }
+      if (
+        options.modulationDepth !== undefined &&
+        !Number.isFinite(Number(options.modulationDepth))
+      ) {
+        throw new RangeError('ChipOscillatorNode modulationDepth must be finite')
+      }
+      const carrier = Number(options.carrierIndex ?? DEFAULT_CHIP_CARRIER_INDEX)
+      const modulator = Number(options.modulatorIndex ?? DEFAULT_CHIP_MODULATOR_INDEX)
+      if (
+        type === 'phase-modulation' &&
+        (!isChipOperatorIndex(carrier) || !isChipOperatorIndex(modulator))
+      ) {
+        throw new RangeError(
+          `Chip operator indices must be integers from 1 to ${CHIP_MAX_OPERATOR_INDEX}`,
+        )
+      }
+      return this.createUtilitySource('sw-patch-chip-oscillator', [options], {
+        type,
+        carrier,
+        modulator,
+      })
+    }
+    const seed = options.seed == null ? undefined : Number(options.seed)
+    const oscillator = this.makeNode('Oscillator', [
+      {
+        periodicWave: getChipPeriodicWave(this.context, type, undefined, { seed }),
+        frequency: options.frequency ?? 440,
+        detune: options.detune ?? 0,
+      },
+    ]) as OscillatorNode
+    let cleanup = () => {}
+    cleanup = this.registerCleanup(() => {
+      oscillator.removeEventListener('ended', cleanup)
+      try {
+        oscillator.stop()
+      } catch (error) {
+        // A patch may fail before start() or be disposed after the source ended.
+        if (!(error instanceof Error) || error.name !== 'InvalidStateError') throw error
+      }
+      oscillator.disconnect()
+    })
+    oscillator.addEventListener('ended', cleanup, { once: true })
+    return oscillator
   }
 
   /**

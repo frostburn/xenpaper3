@@ -12,10 +12,12 @@ import { isAppleWebKit } from '../browser'
 import DEFAULT_PATCH_SOURCE from '../patches/default.swpatch?raw'
 import UNISON_PATCH_SOURCE from '../patches/unison.swpatch?raw'
 import DRIVEN_NOISE_PATCH_SOURCE from '../patches/driven-noise.swpatch?raw'
+import CHIP_PATCH_SOURCE from '../patches/chip.swpatch?raw'
+import { chipPatchConfig, chipShapeParameter, DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 import DRUMKIT_PATCH_SOURCE from '../patches/drumkit.swpatch?raw'
 import PING_PONG_DELAY_PATCH_SOURCE from '../patches/ping-pong-delay.swpatch?raw'
 import type { PlaybackLane, PlaybackPlan } from './playback-plan'
-import { applySpreadAutomation } from './spread-automation'
+import { applyLaneSignalAutomation } from './spread-automation'
 import { applyPitchAutomation } from './web-audio-automation'
 
 const DEFAULT_OUTPUT_GAIN = 0.35
@@ -56,11 +58,13 @@ const defaultPatchSource = (source: string): string =>
       ? UNISON_PATCH_SOURCE
       : source === 'driven-noise'
         ? DRIVEN_NOISE_PATCH_SOURCE
-        : source === 'drumkit'
-          ? DRUMKIT_PATCH_SOURCE
-          : source === 'ping-pong-delay'
-            ? PING_PONG_DELAY_PATCH_SOURCE
-            : source
+        : source === 'chip'
+          ? CHIP_PATCH_SOURCE
+          : source === 'drumkit'
+            ? DRUMKIT_PATCH_SOURCE
+            : source === 'ping-pong-delay'
+              ? PING_PONG_DELAY_PATCH_SOURCE
+              : source
 
 const requirePlayableSynth = (patch: SynthPatch, lane: PlaybackLane): PlayableSynthPatch => {
   if (typeof (patch as Partial<PlayableSynthPatch>).on === 'function')
@@ -348,13 +352,28 @@ export class WebAudioPlaybackSession {
         continue
       }
       let spread: ConstantSourceNode | undefined
+      let chipShape: ConstantSourceNode | undefined
       if (lane.instrument.patchPreset === 'unison') {
         spread = this.context.createConstantSource()
         this.effectSignals.push(spread)
         const start = contextStart
         const automation = lane.spread ?? { initialValue: 20, curves: [], changes: [] }
-        applySpreadAutomation(spread.offset, automation, start, this.plan.startTime)
+        applyLaneSignalAutomation(spread.offset, automation, start, this.plan.startTime)
         spread.start(start)
+      }
+      if (lane.instrument.patchPreset === 'chip') {
+        const parameter = chipShapeParameter(lane.instrument.oscillatorType)
+        if (parameter) {
+          chipShape = this.context.createConstantSource()
+          this.effectSignals.push(chipShape)
+          const automation = lane.chipShape ?? {
+            initialValue: lane.instrument.chip?.[parameter] ?? DEFAULT_CHIP_SETTINGS[parameter],
+            changes: [],
+            curves: [],
+          }
+          applyLaneSignalAutomation(chipShape.offset, automation, contextStart, this.plan.startTime)
+          chipShape.start(contextStart)
+        }
       }
       const patch = this.patchFactory(
         this.resolvePatchSource(lane.instrument.patchPreset),
@@ -372,10 +391,15 @@ export class WebAudioPlaybackSession {
                     color: lane.instrument.color ?? 'white',
                     interpolation: lane.instrument.interpolation ?? 'constant',
                   }
-                : {
-                    oscillatorType: lane.instrument.oscillatorType,
-                    aperiodic: isAperiodicTimbre(lane.instrument.oscillatorType),
-                  },
+                : lane.instrument.patchPreset === 'chip'
+                  ? {
+                      ...chipPatchConfig(lane.instrument.chip ?? DEFAULT_CHIP_SETTINGS),
+                      oscillatorType: lane.instrument.oscillatorType,
+                    }
+                  : {
+                      oscillatorType: lane.instrument.oscillatorType,
+                      aperiodic: isAperiodicTimbre(lane.instrument.oscillatorType),
+                    },
         },
       )
       const synth = requirePlayableSynth(patch, lane)
@@ -402,6 +426,7 @@ export class WebAudioPlaybackSession {
                 decay,
                 sustain,
                 release,
+                ...(chipShape ? [chipShape, note.parameterPluck] : []),
               )
             } catch (error) {
               pitch.stop(time)

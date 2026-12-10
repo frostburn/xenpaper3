@@ -9,7 +9,7 @@ import {
 import { createPlaybackPlan } from '../daw/playback-plan'
 import { compileLaneSourceInitialization } from '../daw/score'
 import type { AudioParamAutomationTarget } from '../daw/web-audio-automation'
-import { applySpreadAutomation } from '../daw/spread-automation'
+import { applyLaneSignalAutomation } from '../daw/spread-automation'
 
 function projectWithUnison(source = '') {
   const project = createDefaultProject()
@@ -104,7 +104,7 @@ describe('Unison lane automation', () => {
       setValueAtTime: vi.fn<AudioParamAutomationTarget['setValueAtTime']>(),
       setValueCurveAtTime: vi.fn<AudioParamAutomationTarget['setValueCurveAtTime']>(),
     }
-    applySpreadAutomation(
+    applyLaneSignalAutomation(
       target,
       {
         initialValue: 0,

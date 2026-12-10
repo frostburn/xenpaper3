@@ -1,4 +1,9 @@
-import { compileSpreadAutomation, type SpreadAutomationPlan } from './spread-automation'
+import {
+  compileLaneSignalAutomation,
+  compileSpreadAutomation,
+  type SpreadAutomationPlan,
+} from './spread-automation'
+import { chipShapeParameter, DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 import type { DawProject, DrumkitSource, InstrumentSource } from './project'
 import {
   compileEffectSettings,
@@ -7,6 +12,7 @@ import {
   compileSourceInitialization,
   compileLaneScore,
   type EnvelopeSettings,
+  type ParameterPluckSettings,
   type LaneScore,
   type ScheduledLaneNote,
   type SourceRange,
@@ -51,6 +57,7 @@ export interface PlaybackNote {
   readonly duration: number
   readonly velocity: number
   readonly envelope: EnvelopeSettings
+  readonly parameterPluck?: ParameterPluckSettings
   readonly pitch: PitchAutomationPlan
   readonly sample?: string
   readonly clipId?: string
@@ -84,6 +91,7 @@ export type PlaybackLane =
       readonly kind: 'instrument'
       readonly instrument: InstrumentSource
       readonly spread?: SpreadAutomationPlan
+      readonly chipShape?: SpreadAutomationPlan
     })
   | (BasePlaybackLane & { readonly kind: 'drum'; readonly drumkit: DrumkitSource })
 
@@ -224,6 +232,9 @@ export const createPlaybackPlan = (
           duration: end - when,
           velocity: note.velocity,
           envelope: Object.freeze({ ...note.envelope }),
+          ...(note.parameterPluck
+            ? { parameterPluck: Object.freeze({ ...note.parameterPluck }) }
+            : {}),
           pitch: compilePitchAutomation(note, tempoMap, window.startBeat, window.endBeat),
           sample: note.sample,
           clipId: clip.id,
@@ -232,6 +243,13 @@ export const createPlaybackPlan = (
       )
     }
     if (!notes.length) continue
+    const chipInstrument =
+      lane.kind === 'instrument' &&
+      lane.instrument.type === 'patch' &&
+      lane.instrument.patchPreset === 'chip'
+        ? lane.instrument
+        : undefined
+    const chipParameter = chipInstrument && chipShapeParameter(chipInstrument.oscillatorType)
     const common = {
       id: lane.id,
       name: lane.name,
@@ -254,6 +272,17 @@ export const createPlaybackPlan = (
             ...common,
             kind: 'instrument',
             instrument: snapshotSource(lane.instrument),
+            ...(chipParameter
+              ? {
+                  chipShape: compileLaneSignalAutomation(
+                    laneScore.initialization,
+                    tempoMap,
+                    fromBeat,
+                    chipParameter,
+                    chipInstrument?.chip?.[chipParameter] ?? DEFAULT_CHIP_SETTINGS[chipParameter],
+                  ),
+                }
+              : {}),
             ...(lane.instrument.type === 'patch' && lane.instrument.patchPreset === 'unison'
               ? {
                   spread: compileSpreadAutomation(laneScore.initialization, tempoMap, fromBeat),

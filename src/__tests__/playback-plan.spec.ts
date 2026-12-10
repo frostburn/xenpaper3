@@ -18,6 +18,59 @@ import {
 } from '../daw/web-audio-automation'
 
 describe('DAW playback planning', () => {
+  it.each([
+    ['pulse', 'duty'],
+    ['triangle', 'triangleRise'],
+    ['phase-modulation', 'modulationDepth'],
+  ] as const)(
+    'compiles a lane @%s shape ramp and resumes at its prevailing value',
+    (oscillatorType, parameter) => {
+      const project = createDefaultProject()
+      const lane = project.instrumentLanes[0]!
+      if (lane.kind !== 'instrument') throw new Error('Expected pitched lane')
+      lane.instrument = { type: 'patch', patchPreset: 'chip', oscillatorType }
+      lane.source = `@ramp @${parameter}(25%) ; @${parameter}(75%) ;`
+      lane.clips = [{ id: 'notes', start: beat(0), length: beat(8), source: 'C C C C C C C C' }]
+
+      const planned = createPlaybackPlan(project, 2).lanes[0]!
+      if (planned.kind !== 'instrument') throw new Error('Expected pitched lane')
+      expect(planned.chipShape?.initialValue).toBeCloseTo(0.5)
+      expect(planned.chipShape?.curves[0]?.values.slice(-1)[0]).toBeCloseTo(0.75)
+    },
+  )
+  it('keeps the prevailing signed pluck separate from note volume and the lane baseline', () => {
+    const project = createDefaultProject()
+    const lane = project.instrumentLanes[0]!
+    if (lane.kind !== 'instrument') throw new Error('Expected pitched lane')
+    lane.instrument = { type: 'patch', patchPreset: 'chip', oscillatorType: 'phase-modulation' }
+    lane.source = '@modulationDepth(225%) @pluck(5ms, 137.5%, 100ms)'
+    lane.clips = [
+      {
+        id: 'notes',
+        start: beat(0),
+        length: beat(4),
+        source: 'C @pluck(10ms, -120%, 80ms) D @pluck(10ms, 0%, 80ms) E',
+      },
+    ]
+    const planned = createPlaybackPlan(project).lanes[0]!
+    if (planned.kind !== 'instrument') throw new Error('Expected pitched lane')
+    expect(planned.chipShape?.initialValue).toBeCloseTo(2.25)
+    expect(planned.notes.map((note) => note.parameterPluck)).toEqual([
+      { attack: 0.005, peak: 1.375, decay: 0.1 },
+      { attack: 0.01, peak: expect.closeTo(-1.2), decay: 0.08 },
+      { attack: 0.01, peak: 0, decay: 0.08 },
+    ])
+    expect(planned.notes[0]?.envelope).toEqual(planned.notes[1]?.envelope)
+  })
+
+  it.each([
+    '@pluck(5ms, 25%) C',
+    '@pluck(5ms, 90ms, 25%, 100ms) C',
+    '@pluck(-5ms, 25%, 100ms) C',
+    '@pluck(5ms, 25%, -100ms) C',
+  ])('reports invalid plucks in clip source: %s', (source) => {
+    expect(() => parseClipNotes(source)).toThrow(/@pluck/)
+  })
   it('clips adjacent signal ramps independently across tempo changes', () => {
     const curves = compileSignalCurves(
       [

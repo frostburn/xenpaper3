@@ -5,6 +5,7 @@ import { DawAudioEngine } from '../daw/audio-engine'
 import type { PlaybackPlan } from '../daw/playback-plan'
 import { TempoMap } from '../daw/timeline'
 import { WebAudioPlaybackSession } from '../daw/web-audio-playback'
+import { chipPatchConfig, DEFAULT_CHIP_SETTINGS } from '../patches/chip'
 
 class MockAudioParam {
   value = 0
@@ -445,6 +446,63 @@ describe('Web Audio playback session', () => {
     expect(patchFactory.mock.calls[0]?.[2]).toEqual({
       config: { color: 'blue', interpolation: 'impulse' },
     })
+  })
+
+  it('passes the Chip baseline signal and the note pluck separately', () => {
+    const context = new MockAudioContext()
+    const plan = createPlan()
+    const lane = plan.lanes[0]!
+    if (lane.kind !== 'instrument') throw new Error('Expected instrument lane')
+    const chip = {
+      ...DEFAULT_CHIP_SETTINGS,
+      tuning: 'timer' as const,
+      duty: 0.125,
+      clockRate: 125000,
+      envelopeRate: 64,
+      volumeCurve: 'db' as const,
+      outputFilter: false,
+    }
+    const parameterPluck = {
+      attack: 0.01,
+      peak: -0.25,
+      decay: 0.12,
+    }
+    const chipPlan: PlaybackPlan = {
+      ...plan,
+      lanes: [
+        {
+          ...lane,
+          instrument: { type: 'patch', patchPreset: 'chip', oscillatorType: 'pulse', chip },
+          chipShape: { initialValue: 0.125, changes: [{ when: 0.5, value: 0.75 }], curves: [] },
+          notes: lane.notes.map((note) => ({ ...note, parameterPluck })),
+        },
+      ],
+    }
+    const on = vi.fn<PlayableSynthPatch['on']>(() => (end) => end)
+    const patchFactory = vi.fn<() => PlayableSynthPatch>(() => ({
+      on,
+      dispose: () => {},
+      ready: Promise.resolve(),
+    }))
+    const session = new WebAudioPlaybackSession(context as unknown as AudioContext, chipPlan, {
+      patchFactory,
+    })
+    session.start()
+    expect(patchFactory).toHaveBeenCalledWith(
+      expect.stringContaining('ChipOscillatorNode('),
+      context,
+      { config: { ...chipPatchConfig(chip), oscillatorType: 'pulse' } },
+    )
+    expect(on).toHaveBeenCalledOnce()
+    expect(on.mock.calls[0]?.[8]).toBe(context.sources[0])
+    expect(on.mock.calls[0]?.[9]).toBe(parameterPluck)
+    expect(context.sources[0]?.offset.values).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ value: 0.125 }),
+        expect.objectContaining({ value: 0.75 }),
+      ]),
+    )
+    session.dispose()
   })
 
   it('translates one pure plan into a disposable SW Patch voice', () => {
